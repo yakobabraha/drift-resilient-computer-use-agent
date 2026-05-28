@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Hello Click World</title>
+</head>
+<body>
+
+<h1>Hello Agent</h1>
+
+<button id="action-btn">Click Me</button>
+
+<p id="status">Waiting</p>
+
+<script>
+document
+    .getElementById("action-btn")
+    .addEventListener("click", () => {
+        document.getElementById("status").innerText = "Success";
+    });
+</script>
+
+</body>
+</html>
