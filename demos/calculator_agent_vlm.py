@@ -46,11 +46,10 @@ click(divideButton)
 click(multiplyButton)
 click(equalButton)
 
-Do NOT explain anything.
 """
 
     response = client.chat.completions.create(
-        model="gpt-4o-mini",
+        model="gpt-4o",
         messages=[
             {
                 "role": "user",
@@ -91,8 +90,7 @@ def main():
 
     window = Desktop(backend="uia").window(title_re=".*(Calculator|Rechner).*")
     window.set_focus()
-
-    for step in range(3):
+    for step in range(6):
 
         img_path = screenshot()
         img_b64 = encode_image(img_path)
@@ -109,4 +107,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main()  
