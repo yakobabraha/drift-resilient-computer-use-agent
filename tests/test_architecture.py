@@ -1,0 +1,62 @@
+import unittest
+
+import numpy as np
+
+from resilient_cua.agent import HierarchicalHybridAgent
+from resilient_cua.config import AgentConfig
+from resilient_cua.evaluation import aggregate
+from resilient_cua.models import ActionType, DOMNode, Rect, Task, TaskStep
+from resilient_cua.perception import AnchorCache, DOMTransducer
+from resilient_cua.simulator import DriftSchedule, DriftType, EnterpriseUISimulator
+
+
+class ArchitectureTests(unittest.TestCase):
+    def test_dom_transduction_prunes_noninteractive_nodes(self):
+        nodes = (
+            DOMNode("x", "div", "generic", "Noise", Rect(0, 0, 10, 10)),
+            DOMNode("submit-v2", "button", "button", "Submit", Rect(10, 10, 50, 20)),
+        )
+        pam = DOMTransducer().transduce(nodes, "submit")
+        self.assertEqual(len(pam), 1)
+        self.assertEqual(pam[0].name, "Submit")
+        self.assertGreaterEqual(pam[0].structural_confidence, 0.9)
+
+    def test_template_cache_tracks_relocation(self):
+        cache = AnchorCache(AgentConfig(template_search_radius=30))
+        image = np.zeros((80, 100, 3), dtype=np.uint8)
+        image[20:35, 30:50] = 180
+        image[24:31, 37:41] = 255
+        cache.learn("target", image, Rect(30, 20, 20, 15))
+        moved = np.zeros_like(image)
+        moved[27:42, 39:59] = 180
+        moved[31:38, 46:50] = 255
+        match = cache.locate("target", moved)
+        self.assertGreater(match.confidence, 0.95)
+        self.assertAlmostEqual(match.bounds.center[0], 49, delta=2)
+        self.assertAlmostEqual(match.bounds.center[1], 34, delta=2)
+
+    def test_hybrid_recovers_from_popup(self):
+        task = Task(
+            "test",
+            (TaskStep("vendor", ActionType.TYPE, "ACME"), TaskStep("submit", ActionType.CLICK)),
+        )
+        environment = EnterpriseUISimulator(
+            DriftSchedule(probability=0.5, types=(DriftType.POPUP,))
+        )
+        result = HierarchicalHybridAgent(AgentConfig(max_steps=12)).run(environment, task, seed=1)
+        self.assertTrue(result.success)
+        self.assertTrue(any(trace.action.target_id == "dismiss popup" for trace in result.traces))
+
+    def test_metrics_match_definitions(self):
+        task = Task("one", (TaskStep("submit", ActionType.CLICK),))
+        result = HierarchicalHybridAgent().run(
+            EnterpriseUISimulator(DriftSchedule(probability=0.0)), task
+        )
+        metrics = aggregate([result])
+        self.assertEqual(metrics.episodes, 1)
+        self.assertEqual(metrics.task_success_rate, 1.0)
+        self.assertGreater(metrics.amortized_latency_ms, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
