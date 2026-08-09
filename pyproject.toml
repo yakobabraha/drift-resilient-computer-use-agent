@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resilient-cua"
+version = "0.1.0"
+description = "Hierarchical hybrid architecture for resilient computer-use agents"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26"]
+
+[project.scripts]
+resilient-cua = "resilient_cua.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["resilient_cua*"]

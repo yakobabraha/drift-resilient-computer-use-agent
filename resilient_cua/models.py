@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Mapping
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Rect:
+    x: int
+    y: int
+    width: int
+    height: int
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return self.x + self.width // 2, self.y + self.height // 2
+
+    def clamp(self, image_width: int, image_height: int) -> "Rect":
+        x = max(0, min(self.x, image_width))
+        y = max(0, min(self.y, image_height))
+        width = max(0, min(self.width, image_width - x))
+        height = max(0, min(self.height, image_height - y))
+        return Rect(x, y, width, height)
+
+
+class ActionType(str, Enum):
+    CLICK = "click"
+    TYPE = "type"
+    WAIT = "wait"
+    DONE = "done"
+    FAIL = "fail"
+
+
+@dataclass(frozen=True)
+class Action:
+    kind: ActionType
+    target_id: str | None = None
+    point: tuple[int, int] | None = None
+    text: str | None = None
+    rationale: str = ""
+
+
+@dataclass(frozen=True)
+class TaskStep:
+    target: str
+    action: ActionType
+    value: str | None = None
+
+
+@dataclass(frozen=True)
+class Task:
+    name: str
+    steps: tuple[TaskStep, ...]
+
+
+@dataclass(frozen=True)
+class DOMNode:
+    node_id: str
+    tag: str
+    role: str
+    name: str
+    bounds: Rect
+    visible: bool = True
+    enabled: bool = True
+    attributes: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Observation:
+    screenshot: np.ndarray
+    dom: tuple[DOMNode, ...]
+    timestamp: float
+    step_index: int
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Affordance:
+    semantic_id: str
+    role: str
+    name: str
+    bounds: Rect
+    enabled: bool
+    source_id: str
+    structural_confidence: float
+
+
+@dataclass(frozen=True)
+class AnchorMatch:
+    semantic_id: str
+    bounds: Rect | None
+    confidence: float
+    method: str
+
+
+@dataclass(frozen=True)
+class FusedTarget:
+    semantic_id: str
+    bounds: Rect | None
+    confidence: float
+    structural_confidence: float
+    visual_confidence: float
+    reason: str
+
+
+@dataclass
+class Anchor:
+    semantic_id: str
+    template: np.ndarray
+    last_bounds: Rect
+    observations: int = 1
+
+
+@dataclass(frozen=True)
+class StepTrace:
+    step: int
+    target: str
+    action: Action
+    confidence: float
+    path: str
+    success: bool
+    perturbed: bool
+    latency_ms: float
+
+
+@dataclass(frozen=True)
+class EpisodeResult:
+    task_name: str
+    success: bool
+    traces: tuple[StepTrace, ...]
+
+    @property
+    def latency_ms(self) -> float:
+        return sum(trace.latency_ms for trace in self.traces)

@@ -1,0 +1,22 @@
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    """Control parameters for the hierarchical policy."""
+
+    confidence_threshold: float = 0.72
+    structural_weight: float = 0.35
+    visual_weight: float = 0.65
+    template_search_radius: int = 48
+    template_padding: int = 3
+    max_steps: int = 30
+    fast_path_latency_ms: float = 8.0
+    vlm_latency_ms: float = 650.0
+    min_template_variance: float = 2.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.confidence_threshold <= 1.0:
+            raise ValueError("confidence_threshold must be in [0, 1]")
+        if abs(self.structural_weight + self.visual_weight - 1.0) > 1e-9:
+            raise ValueError("perception weights must sum to 1")
