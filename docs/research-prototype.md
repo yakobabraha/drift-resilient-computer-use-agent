@@ -29,6 +29,30 @@ python -m resilient_cua.cli --episodes 30 --drift-probability 0.45
 
 The CLI prints machine-readable JSON for both policies.
 
+## Real browser backend
+
+`resilient_cua.playwright_environment.PlaywrightEnvironment` implements the
+same synchronous `Environment` protocol as the simulator. Its observation is
+grounded in a real Chromium viewport: a PNG screenshot and a compact set of
+visible interactive DOM elements with accessible names and bounding boxes.
+Actions are executed at viewport coordinates, and typing is verified against
+the live control value. A task can configure a completion selector/text or a
+custom completion callback for application-level validation.
+
+```python
+environment = PlaywrightEnvironment(
+    "demos/test_page.html",
+    headless=True,
+    completion_selector="#status",
+    completion_text="Success",
+)
+```
+
+The environment intentionally does not expose simulator `ground_truth` in its
+metadata. Until a real deliberative reasoner is added, the included smoke demo
+uses a low bootstrap threshold so that an exact structural match can take the
+first fast-path action.
+
 ## Production integration
 
 Two narrow interfaces isolate real systems:

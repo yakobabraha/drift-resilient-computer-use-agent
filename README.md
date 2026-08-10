@@ -94,3 +94,20 @@ normal interactive PowerShell window:
 
 Real isolation requires a Windows Pro/Enterprise host and the additional setup
 documented in [docs/pip-session-integration.md](docs/pip-session-integration.md).
+
+## Real Playwright environment
+
+`PlaywrightEnvironment` connects the hierarchical hybrid agent to a real
+browser. It returns a viewport screenshot plus visible interactive DOM nodes,
+executes coordinate-based click/type/wait actions, and supports an
+application-level completion check.
+
+Install Chromium once, then run the smoke demo:
+
+```powershell
+.venv\Scripts\python.exe -m playwright install chromium
+.venv\Scripts\python.exe demos\playwright_environment_smoke.py
+.venv\Scripts\python.exe demos\playwright_environment_smoke.py --alternative
+```
+
+Add `--headless` for a non-visible verification run.

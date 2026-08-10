@@ -9,6 +9,10 @@ description = "Hierarchical hybrid architecture for resilient computer-use agent
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26"]
 
+[project.optional-dependencies]
+browser = ["playwright>=1.50", "pillow>=11"]
+test = ["pytest>=8"]
+
 [project.scripts]
 resilient-cua = "resilient_cua.cli:main"
 
