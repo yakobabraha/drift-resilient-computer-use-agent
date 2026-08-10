@@ -79,3 +79,18 @@ Both demos generate:
 * validation results
 
 Logs are stored in the `logs/` directory.
+
+## PiP / isolated desktop session
+
+The repository now contains the PiP child-session implementation reused from
+`private-upstream`, plus an adapter for the resilient-CUA models.
+
+On the current Windows Home computer, use the same-session fallback from a
+normal interactive PowerShell window:
+
+```powershell
+.venv\Scripts\python.exe demos\pip_session_smoke.py --mode local
+```
+
+Real isolation requires a Windows Pro/Enterprise host and the additional setup
+documented in [docs/pip-session-integration.md](docs/pip-session-integration.md).
