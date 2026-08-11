@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from enum import Enum
 from typing import Protocol
 
 from .config import AgentConfig
-from .models import Action, ActionType, EpisodeResult, Observation, StepTrace, Task
+from .models import Action, ActionType, EpisodeResult, Observation, Rect, StepTrace, Task
 from .perception import AnchorCache, DOMTransducer, HybridPerception
 from .reasoning import DeliberativeReasoner, OracleVLM
 
@@ -40,6 +39,31 @@ class HierarchicalHybridAgent:
             DOMTransducer(), AnchorCache(self.config), self.config
         )
 
+    def _deliberate(self, observation: Observation, step) -> tuple[Action, float]:
+        action = self.reasoner.reason(observation, step)
+        measured = getattr(self.reasoner, "last_latency_ms", None)
+        latency = float(measured) if measured is not None else self.config.vlm_latency_ms
+        return action, latency
+
+    @staticmethod
+    def _anchor_bounds(
+        observation: Observation,
+        action: Action,
+        fallback: Rect | None,
+    ) -> Rect | None:
+        if action.point is not None:
+            x, y = action.point
+            for node in observation.dom:
+                bounds = node.bounds
+                if (
+                    bounds.x <= x < bounds.x + bounds.width
+                    and bounds.y <= y < bounds.y + bounds.height
+                ):
+                    return bounds
+            height, width = observation.screenshot.shape[:2]
+            return Rect(x - 24, y - 16, 48, 32).clamp(width, height)
+        return fallback
+
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:
         observation = environment.reset(task, seed)
         traces: list[StepTrace] = []
@@ -60,9 +84,8 @@ class HierarchicalHybridAgent:
                 path = ControlState.FAST_PATH.value
                 latency = self.config.fast_path_latency_ms
             else:
-                action = self.reasoner.reason(observation, step)
+                action, latency = self._deliberate(observation, step)
                 path = ControlState.DELIBERATE.value
-                latency = self.config.vlm_latency_ms
 
             success = environment.execute(action)
             attempts += 1
@@ -81,14 +104,17 @@ class HierarchicalHybridAgent:
             if success:
                 if action.target_id == step.target:
                     truth = dict(observation.metadata.get("ground_truth", {}))
-                    anchor_bounds = truth.get(step.target, fused.bounds)
+                    anchor_bounds = truth.get(
+                        step.target,
+                        self._anchor_bounds(observation, action, fused.bounds),
+                    )
                     if anchor_bounds is not None:
                         self.perception.reanchor(step.target, observation, anchor_bounds)
                     task_cursor += 1
             elif path == ControlState.FAST_PATH.value:
                 # A false-positive fast action immediately invalidates its
                 # effective confidence and delegates recovery to the reasoner.
-                recovery = self.reasoner.reason(observation, step)
+                recovery, recovery_latency = self._deliberate(observation, step)
                 recovery_success = environment.execute(recovery)
                 attempts += 1
                 traces.append(
@@ -100,13 +126,17 @@ class HierarchicalHybridAgent:
                         ControlState.RECOVER.value,
                         recovery_success,
                         perturbed,
-                        self.config.vlm_latency_ms,
+                        recovery_latency,
                     )
                 )
                 if recovery_success and recovery.target_id == step.target:
                     truth = dict(observation.metadata.get("ground_truth", {}))
-                    if step.target in truth:
-                        self.perception.reanchor(step.target, observation, truth[step.target])
+                    anchor_bounds = truth.get(
+                        step.target,
+                        self._anchor_bounds(observation, recovery, fused.bounds),
+                    )
+                    if anchor_bounds is not None:
+                        self.perception.reanchor(step.target, observation, anchor_bounds)
                     task_cursor += 1
             observation = environment.observe()
         return EpisodeResult(task.name, environment.is_complete(), tuple(traces))
@@ -130,6 +160,8 @@ class PureVLMPolicy:
                 break
             step = task.steps[cursor]
             action = self.reasoner.reason(observation, step)
+            measured = getattr(self.reasoner, "last_latency_ms", None)
+            latency = float(measured) if measured is not None else self.config.vlm_latency_ms
             success = environment.execute(action)
             traces.append(
                 StepTrace(
@@ -140,7 +172,7 @@ class PureVLMPolicy:
                     ControlState.DELIBERATE.value,
                     success,
                     bool(observation.metadata.get("perturbed")),
-                    self.config.vlm_latency_ms,
+                    latency,
                 )
             )
             if success and action.target_id == step.target:

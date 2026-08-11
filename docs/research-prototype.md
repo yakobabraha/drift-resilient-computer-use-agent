@@ -76,17 +76,28 @@ the agent observation does not contain ground-truth target coordinates.
 
 `demos/run_invoice_hybrid.py` now runs the existing
 `HierarchicalHybridAgent` against the real browser environment and prints the
-standard `StepTrace` records. The first live episode has no visual anchors and
-the simulator-only `OracleVLM` cannot recover without its synthetic
-`ground_truth`. Until the real VLM adapter is implemented, the runner therefore
-uses a documented bootstrap threshold of `0.25`; an exact structural match has
-enough confidence to execute and seed the visual anchor cache.
+standard `StepTrace` records. `OpenAIVisionReasoner` replaces the simulator
+oracle on this real-browser path. It uses the Responses API with the viewport
+screenshot and a compact DOM/accessibility summary, and requests a typed
+`VisionDecision` rather than free-form text.
 
-The pre-VLM integration supports stable semantics (`none`, `relocation`,
-`style`, `dom-id`, and `distractor`). It deliberately rejects `popup`, `async`,
-and `label` modes, because reporting them as supported would hide the missing
-recovery component. Wall-clock episode time is reported separately from the
-architecture's configured latency model.
+The decision contains an action, an observed node ID (or visual coordinate
+fallback), whether the action advances the current task step, confidence, and
+a short rationale. Local code resolves node IDs to coordinates, validates
+coordinates, and always takes TYPE values from `TaskStep`. The probabilistic
+model locates and interprets the control, while the deterministic controller
+owns the workflow data.
+
+Popup dismissal uses `advances_task=false`, async loading produces `WAIT`, and
+renamed controls keep the stable task target while recording their
+`observed_target`. Successful deliberate actions seed the visual anchor from
+the actual selected DOM node, allowing subsequent episodes to return to the
+fast path. Actual API latency and token totals are recorded. The old
+`OracleVLM` remains only as a deterministic simulator fixture.
+
+`--offline-bootstrap` retains the API-free milestone with threshold `0.25` and
+stable-semantic drift modes. The online default uses the thesis threshold
+`0.72` and requires `OPENAI_API_KEY`.
 
 ## Production integration
 
@@ -94,7 +105,8 @@ Two narrow interfaces isolate real systems:
 
 1. Implement `Environment` with a browser/desktop backend that returns a
    screenshot and DOM or accessibility nodes and executes `Action` objects.
-2. Implement `DeliberativeReasoner` with the selected VLM.
+2. `OpenAIVisionReasoner` implements `DeliberativeReasoner` with an OpenAI
+   image-capable model; alternative VLMs can implement the same boundary.
 
 No policy code needs to change.
 

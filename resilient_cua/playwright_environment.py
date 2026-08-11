@@ -329,7 +329,7 @@ class PlaywrightEnvironment:
                 descriptor
                 and descriptor.get("interactive")
                 and descriptor.get("enabled")
-                and _semantic_match(action.target_id, descriptor)
+                and _semantic_match(action.observed_target or action.target_id, descriptor)
             ):
                 self.page.mouse.click(action.point[0], action.point[1])
                 self.page.wait_for_timeout(self.action_settle_ms)
@@ -344,7 +344,7 @@ class PlaywrightEnvironment:
                 descriptor
                 and descriptor.get("interactive")
                 and descriptor.get("enabled")
-                and _semantic_match(action.target_id, descriptor)
+                and _semantic_match(action.observed_target or action.target_id, descriptor)
             ):
                 self.page.mouse.click(action.point[0], action.point[1])
                 self.page.keyboard.press("Control+A")

@@ -125,21 +125,34 @@ comma-separated.
 .venv\Scripts\python.exe demos\invoice_environment_smoke.py --drift popup,dom-id --seed 17
 ```
 
-`label` drift is intentionally reserved for the future VLM recovery path: it
-changes accessible names as well as visible labels.
+`label` drift changes accessible names as well as visible labels. The VLM can
+map a renamed control (for example `Supplier organisation`) back to the stable
+task target (`Vendor`), while the browser still validates the observed name.
 
 ### Existing hybrid agent on the invoice app
 
-The integration runner connects `HierarchicalHybridAgent` directly to
-`PlaywrightEnvironment` and emits episode traces plus aggregate metrics:
+The integration runner now connects the real OpenAI vision fallback to
+`HierarchicalHybridAgent`. It sends a screenshot plus a compact list of visible
+interactive controls only when confidence falls below tau or a fast action
+fails. Put `OPENAI_API_KEY` in the project-root `.env`, then run:
 
 ```powershell
 .venv\Scripts\python.exe demos\run_invoice_hybrid.py --drift none --headed
-.venv\Scripts\python.exe demos\run_invoice_hybrid.py --drift relocation,dom-id --intensity 2
-.venv\Scripts\python.exe demos\run_invoice_hybrid.py --episodes 2 --fixed-seed
+.venv\Scripts\python.exe demos\run_invoice_hybrid.py --drift popup,async,label --intensity 2
+.venv\Scripts\python.exe demos\run_invoice_hybrid.py --drift relocation --model gpt-5.6
 ```
 
-This milestone uses `--threshold 0.25` as a clearly labelled structural
-bootstrap. The production threshold and popup/async/label recovery require the
-real VLM reasoner in the next milestone; the runner rejects those modes rather
-than silently claiming support.
+The default threshold is the thesis value `0.72`. API responses use a strict
+action schema. The model selects an observed node ID when possible; local code
+converts it to a viewport coordinate and supplies TYPE values from the task, so
+the model cannot change the invoice data. The JSON result includes actual VLM
+call and token counts as well as measured fallback latency.
+
+For an API-free smoke test, retain the earlier structural bootstrap:
+
+```powershell
+.venv\Scripts\python.exe demos\run_invoice_hybrid.py --offline-bootstrap --drift relocation,dom-id --intensity 2
+```
+
+Offline bootstrap uses threshold `0.25` by default and deliberately rejects
+`popup`, `async`, and `label`, because those require deliberate recovery.

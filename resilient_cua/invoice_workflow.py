@@ -20,9 +20,9 @@ INVOICE_TASK = Task(
     ),
 )
 
-# These modes preserve the task's accessible semantics and are therefore
-# executable before a real deliberative reasoner is connected. Popup, async,
-# and label drift intentionally belong to the next recovery/VLM milestone.
+# These modes preserve the task's accessible semantics and are executable in
+# the API-free bootstrap mode. Popup, async, and label drift require a real
+# deliberative reasoner.
 STRUCTURAL_BOOTSTRAP_DRIFTS = frozenset(
     {"none", "relocation", "style", "dom-id", "distractor"}
 )

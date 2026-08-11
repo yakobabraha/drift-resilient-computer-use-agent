@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from dataclasses import asdict
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 from resilient_cua.agent import HierarchicalHybridAgent
 from resilient_cua.config import AgentConfig
@@ -16,6 +19,7 @@ from resilient_cua.invoice_workflow import (
     make_invoice_environment,
     unsupported_bootstrap_drifts,
 )
+from resilient_cua.reasoning import OpenAIVisionReasoner
 
 
 def main() -> int:
@@ -29,11 +33,21 @@ def main() -> int:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.25,
-        help=(
-            "Temporary structural-bootstrap threshold. The thesis default 0.72 "
-            "requires the real VLM fallback implemented in the next milestone."
-        ),
+        default=None,
+        help="Confidence threshold tau (default: 0.72, or 0.25 in offline bootstrap mode).",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6"),
+        help="OpenAI vision model used on the deliberate/recovery path.",
+    )
+    parser.add_argument(
+        "--image-detail", choices=("low", "high", "auto"), default="high"
+    )
+    parser.add_argument(
+        "--offline-bootstrap",
+        action="store_true",
+        help="Do not call a VLM; only stable-semantic drift modes are available.",
     )
     parser.add_argument("--headed", action="store_true")
     parser.add_argument(
@@ -45,11 +59,27 @@ def main() -> int:
     if args.episodes < 1:
         parser.error("--episodes must be at least 1")
 
+    threshold = args.threshold
+    if threshold is None:
+        threshold = 0.25 if args.offline_bootstrap else 0.72
+
     unsupported = unsupported_bootstrap_drifts(args.drift)
-    if unsupported:
+    if args.offline_bootstrap and unsupported:
         parser.error(
-            "These drift modes require the next recovery/VLM milestone: "
+            "These drift modes require the OpenAI VLM recovery path: "
             + ", ".join(sorted(unsupported))
+        )
+
+    reasoner = None
+    if not args.offline_bootstrap:
+        load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+        if not os.getenv("OPENAI_API_KEY"):
+            parser.error(
+                "OPENAI_API_KEY is missing. Add it to .env or use --offline-bootstrap."
+            )
+        reasoner = OpenAIVisionReasoner(
+            model=args.model,
+            image_detail=args.image_detail,
         )
 
     page = Path(__file__).resolve().parent / "invoice_app.html"
@@ -60,7 +90,8 @@ def main() -> int:
         headless=not args.headed,
     )
     agent = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=args.threshold)
+        AgentConfig(confidence_threshold=threshold),
+        reasoner=reasoner,
     )
 
     results = []
@@ -80,14 +111,25 @@ def main() -> int:
         "configuration": {
             "drift": args.drift,
             "intensity": args.intensity,
-            "threshold": args.threshold,
+            "threshold": threshold,
             "seed": args.seed,
             "fixed_seed": args.fixed_seed,
+            "reasoner": "oracle-free structural bootstrap"
+            if args.offline_bootstrap
+            else "openai-vision",
+            "model": None if args.offline_bootstrap else args.model,
+            "image_detail": None if args.offline_bootstrap else args.image_detail,
         },
         "metrics": asdict(metrics),
         "wall_clock_ms": wall_clock_ms,
         "episodes": [asdict(result) for result in results],
     }
+    if isinstance(reasoner, OpenAIVisionReasoner):
+        output["vlm_usage"] = {
+            "calls": reasoner.calls,
+            "input_tokens": reasoner.input_tokens,
+            "output_tokens": reasoner.output_tokens,
+        }
     print(json.dumps(output, indent=2))
     return 0 if all(result.success for result in results) else 1
 

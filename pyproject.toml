@@ -7,10 +7,15 @@ name = "resilient-cua"
 version = "0.1.0"
 description = "Hierarchical hybrid architecture for resilient computer-use agents"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26"]
+dependencies = [
+    "numpy>=1.26",
+    "openai>=2.38",
+    "pillow>=11",
+    "pydantic>=2.13",
+]
 
 [project.optional-dependencies]
-browser = ["playwright>=1.50", "pillow>=11"]
+browser = ["playwright>=1.50", "python-dotenv>=1.2"]
 test = ["pytest>=8"]
 
 [project.scripts]

@@ -41,6 +41,9 @@ class Action:
     point: tuple[int, int] | None = None
     text: str | None = None
     rationale: str = ""
+    # The task-level target can stay stable even when UI drift renames the
+    # actual control (for example, Vendor -> Supplier organisation).
+    observed_target: str | None = None
 
 
 @dataclass(frozen=True)

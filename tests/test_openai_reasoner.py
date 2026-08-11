@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+
+from resilient_cua.models import ActionType, DOMNode, Observation, Rect, TaskStep
+from resilient_cua.reasoning import OpenAIVisionReasoner, VisionDecision
+
+
+class FakeResponses:
+    def __init__(self, decision):
+        self.decision = decision
+        self.calls = []
+
+    def parse(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            output_parsed=self.decision,
+            usage=SimpleNamespace(input_tokens=123, output_tokens=17),
+        )
+
+
+class FakeClient:
+    def __init__(self, decision):
+        self.responses = FakeResponses(decision)
+
+
+def _observation() -> Observation:
+    return Observation(
+        screenshot=np.zeros((80, 120, 3), dtype=np.uint8),
+        dom=(
+            DOMNode(
+                "supplier-field",
+                "input",
+                "textbox",
+                "Supplier organisation",
+                Rect(20, 30, 60, 20),
+            ),
+            DOMNode(
+                "dismiss-popup",
+                "button",
+                "button",
+                "Dismiss popup",
+                Rect(82, 8, 30, 15),
+            ),
+        ),
+        timestamp=0.0,
+        step_index=0,
+    )
+
+
+def test_vlm_selects_dom_node_and_preserves_exact_task_value() -> None:
+    decision = VisionDecision(
+        action="type",
+        selected_node_id="supplier-field",
+        observed_name="Supplier organisation",
+        advances_task=True,
+        confidence=0.94,
+        rationale="Supplier is the renamed vendor field",
+    )
+    client = FakeClient(decision)
+    reasoner = OpenAIVisionReasoner(model="test-model", client=client)
+
+    action = reasoner.reason(
+        _observation(), TaskStep("Vendor", ActionType.TYPE, "ACME GmbH")
+    )
+
+    assert action.kind == ActionType.TYPE
+    assert action.target_id == "Vendor"
+    assert action.observed_target == "Supplier organisation"
+    assert action.point == (50, 40)
+    assert action.text == "ACME GmbH"
+    assert reasoner.calls == 1
+    assert reasoner.input_tokens == 123
+    assert reasoner.output_tokens == 17
+
+    request = client.responses.calls[0]
+    assert request["model"] == "test-model"
+    assert request["text_format"] is VisionDecision
+    content = request["input"][1]["content"]
+    assert "supplier-field" in content[0]["text"]
+    assert "ACME GmbH" not in content[0]["text"]
+    assert content[1]["image_url"].startswith("data:image/png;base64,")
+
+
+def test_vlm_can_dismiss_blocking_ui_without_advancing_task() -> None:
+    decision = VisionDecision(
+        action="click",
+        selected_node_id="dismiss-popup",
+        observed_name="Dismiss popup",
+        advances_task=False,
+        confidence=0.99,
+        rationale="Blocking modal",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        _observation(), TaskStep("Vendor", ActionType.TYPE, "ACME GmbH")
+    )
+
+    assert action.kind == ActionType.CLICK
+    assert action.target_id == "Dismiss popup"
+    assert action.point == (97, 15)
+    assert action.text is None
+
+
+def test_invalid_visual_coordinate_becomes_fail_action() -> None:
+    decision = VisionDecision(
+        action="click",
+        x=999,
+        y=999,
+        observed_name="Unknown",
+        advances_task=True,
+        confidence=0.4,
+        rationale="visual guess",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        _observation(), TaskStep("Submit invoice", ActionType.CLICK)
+    )
+
+    assert action.kind == ActionType.FAIL
+    assert action.rationale == "vlm-selected-invalid-or-missing-target"
+
+
+def test_missing_parsed_output_becomes_fail_action() -> None:
+    reasoner = OpenAIVisionReasoner(client=FakeClient(None))
+    action = reasoner.reason(
+        _observation(), TaskStep("Submit invoice", ActionType.CLICK)
+    )
+    assert action.kind == ActionType.FAIL
+    assert action.rationale == "vlm-refused-or-returned-no-decision"
