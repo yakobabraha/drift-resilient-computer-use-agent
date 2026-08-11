@@ -53,6 +53,25 @@ metadata. Until a real deliberative reasoner is added, the included smoke demo
 uses a low bootstrap threshold so that an exact structural match can take the
 first fast-path action.
 
+### Controlled invoice application
+
+`demos/invoice_app.html` is the first real-browser benchmark fixture. It is a
+self-contained invoice-entry application with deterministic drift configured
+through its URL:
+
+```text
+invoice_app.html?drift=relocation&seed=42&intensity=2
+invoice_app.html?drift=popup,dom-id&seed=17&intensity=1
+```
+
+Relocation changes the grid order, style changes visual templates, DOM-ID drift
+replaces identifiers while preserving accessible labels, popup adds a blocking
+dialog, async delays the controls, and distractor adds a similar but incorrect
+submission button. Label drift changes the accessible semantics and is kept as
+a deliberate challenge for the real VLM fallback. The application exposes
+only normal browser state plus a final submitted payload for evaluator tests;
+the agent observation does not contain ground-truth target coordinates.
+
 ## Production integration
 
 Two narrow interfaces isolate real systems:

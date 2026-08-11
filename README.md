@@ -111,3 +111,19 @@ Install Chromium once, then run the smoke demo:
 ```
 
 Add `--headless` for a non-visible verification run.
+
+### Controlled invoice benchmark fixture
+
+The invoice application exposes deterministic UI drift through query
+parameters: `drift`, `seed`, and `intensity`. Supported modes are `relocation`,
+`style`, `dom-id`, `popup`, `async`, `distractor`, and `label`; modes can be
+comma-separated.
+
+```powershell
+.venv\Scripts\python.exe demos\invoice_environment_smoke.py --headless
+.venv\Scripts\python.exe demos\invoice_environment_smoke.py --drift relocation --intensity 2
+.venv\Scripts\python.exe demos\invoice_environment_smoke.py --drift popup,dom-id --seed 17
+```
+
+`label` drift is intentionally reserved for the future VLM recovery path: it
+changes accessible names as well as visible labels.

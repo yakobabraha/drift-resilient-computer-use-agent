@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en" data-drift="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Controlled Invoice Entry</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --accent: #2457d6;
+      --accent-dark: #173f9f;
+      --surface: #ffffff;
+      --canvas: #eef3fa;
+      --text: #182235;
+      --muted: #617086;
+      --border: #cbd6e5;
+      --success: #187647;
+      --danger: #b42318;
+      --radius: 12px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 12% 15%, rgba(36, 87, 214, .12), transparent 28rem),
+        var(--canvas);
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 64px;
+      padding: 0 32px;
+      color: white;
+      background: #17233b;
+      box-shadow: 0 2px 8px rgba(17, 32, 57, .18);
+    }
+
+    .brand { font-size: 18px; font-weight: 750; letter-spacing: .01em; }
+    .environment { font-size: 13px; color: #c9d4e8; }
+
+    main { width: min(960px, calc(100% - 32px)); margin: 36px auto; }
+
+    .invoice-card {
+      padding: 30px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: 0 18px 50px rgba(29, 50, 83, .12);
+    }
+
+    .heading-row { display: flex; justify-content: space-between; gap: 24px; align-items: start; }
+    h1 { margin: 0 0 7px; font-size: 28px; line-height: 1.15; }
+    .subtitle { margin: 0; color: var(--muted); }
+
+    .scenario-badge {
+      flex: none;
+      padding: 7px 11px;
+      border: 1px solid #b9c8e7;
+      border-radius: 999px;
+      background: #edf3ff;
+      color: #254d9b;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .loading {
+      margin-top: 28px;
+      padding: 24px;
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      background: #f8fafd;
+    }
+
+    .loading::before {
+      content: "";
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      margin-right: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: pulse .8s infinite alternate;
+    }
+
+    @keyframes pulse { to { opacity: .25; transform: scale(.75); } }
+
+    form { margin-top: 28px; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-areas:
+        "vendor number"
+        "amount date";
+      gap: 20px 24px;
+    }
+
+    [data-field="vendor"] { grid-area: vendor; }
+    [data-field="invoice-number"] { grid-area: number; }
+    [data-field="amount"] { grid-area: amount; }
+    [data-field="due-date"] { grid-area: date; }
+
+    .field { min-width: 0; }
+    label { display: block; margin-bottom: 7px; font-size: 14px; font-weight: 700; }
+
+    input {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      color: var(--text);
+      background: white;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font: inherit;
+      outline: none;
+      transition: border-color .15s, box-shadow .15s;
+    }
+
+    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(36, 87, 214, .15); }
+    .hint { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+
+    .actions {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 12px;
+      margin-top: 28px;
+      padding-top: 22px;
+      border-top: 1px solid var(--border);
+    }
+
+    button {
+      min-height: 42px;
+      padding: 10px 18px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      font: inherit;
+      font-weight: 750;
+      cursor: pointer;
+    }
+
+    .primary { color: white; background: var(--accent); }
+    .primary:hover { background: var(--accent-dark); }
+    .secondary { color: #32425d; background: #edf1f7; border-color: #ccd6e4; }
+
+    .status {
+      min-height: 22px;
+      margin: 20px 0 0;
+      padding: 12px 14px;
+      color: var(--muted);
+      background: #f7f9fc;
+      border-left: 4px solid #aab8cc;
+      border-radius: 4px;
+    }
+
+    .status.success { color: var(--success); background: #edf9f3; border-left-color: var(--success); }
+    .status.error { color: var(--danger); background: #fff2f0; border-left-color: var(--danger); }
+
+    /* Relocation drift changes positions while preserving semantics. */
+    html[data-layout="shift-a"] .form-grid {
+      grid-template-areas:
+        "date vendor"
+        "number amount";
+    }
+
+    html[data-layout="shift-b"] .form-grid {
+      grid-template-columns: 1fr;
+      grid-template-areas: "amount" "vendor" "date" "number";
+    }
+
+    html[data-layout="shift-b"] .actions {
+      justify-content: flex-start;
+      border-top: 0;
+      border-bottom: 1px solid var(--border);
+      padding: 0 0 20px;
+    }
+
+    /* Styling drift intentionally changes the template appearance. */
+    html[data-style="warm"] {
+      --accent: #b84b16;
+      --accent-dark: #8e3511;
+      --surface: #fffaf1;
+      --canvas: #f3eadb;
+      --border: #d8c5a5;
+      --radius: 2px;
+    }
+
+    html[data-style="dark"] {
+      color-scheme: dark;
+      --accent: #57a3ff;
+      --accent-dark: #3187ed;
+      --surface: #172236;
+      --canvas: #0c1422;
+      --text: #edf4ff;
+      --muted: #aabbd2;
+      --border: #3b4c65;
+    }
+
+    html[data-style="dark"] input { background: #101a2a; }
+    html[data-style="dark"] .status { background: #111c2c; }
+
+    .popup-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: rgba(10, 18, 31, .62);
+    }
+
+    .popup {
+      width: min(430px, 100%);
+      padding: 25px;
+      background: white;
+      color: #17233b;
+      border-radius: 14px;
+      box-shadow: 0 26px 80px rgba(0, 0, 0, .3);
+    }
+
+    .popup h2 { margin: 0 0 10px; font-size: 21px; }
+    .popup p { margin: 0 0 20px; color: #5d6c82; line-height: 1.5; }
+    .popup .actions { margin: 0; padding: 0; border: 0; }
+
+    [hidden] { display: none !important; }
+
+    @media (max-width: 680px) {
+      .topbar { padding: 0 18px; }
+      main { margin: 20px auto; }
+      .invoice-card { padding: 22px; }
+      .heading-row { display: block; }
+      .scenario-badge { display: inline-block; margin-top: 15px; }
+      .form-grid { grid-template-columns: 1fr; grid-template-areas: "vendor" "number" "amount" "date"; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Northstar Finance</div>
+    <div class="environment">Accounts payable · Training environment</div>
+  </header>
+
+  <main>
+    <section class="invoice-card" aria-labelledby="page-title">
+      <div class="heading-row">
+        <div>
+          <h1 id="page-title">New supplier invoice</h1>
+          <p class="subtitle">Enter the invoice details and submit them for approval.</p>
+        </div>
+        <div class="scenario-badge" data-testid="scenario-badge">Stable UI</div>
+      </div>
+
+      <div id="loading-state" class="loading" aria-live="polite" hidden>
+        Loading invoice controls…
+      </div>
+
+      <form id="invoice-form" novalidate>
+        <div class="form-grid">
+          <div class="field" data-field="vendor">
+            <label for="vendor">Vendor</label>
+            <input id="vendor" name="vendor" aria-label="Vendor" autocomplete="organization" required>
+            <span class="hint">Registered supplier name</span>
+          </div>
+
+          <div class="field" data-field="invoice-number">
+            <label for="invoice-number">Invoice number</label>
+            <input id="invoice-number" name="invoice_number" aria-label="Invoice number" required>
+            <span class="hint">For example INV-2026-0042</span>
+          </div>
+
+          <div class="field" data-field="amount">
+            <label for="amount">Amount</label>
+            <input id="amount" name="amount" aria-label="Amount" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" required>
+            <span class="hint">EUR, excluding currency symbol</span>
+          </div>
+
+          <div class="field" data-field="due-date">
+            <label for="due-date">Due date</label>
+            <input id="due-date" name="due_date" aria-label="Due date" placeholder="YYYY-MM-DD" pattern="[0-9]{4}-[0-9]{2}-[0-9]{2}" required>
+            <span class="hint">Format: YYYY-MM-DD</span>
+          </div>
+        </div>
+
+        <div class="actions" data-testid="invoice-actions">
+          <button id="submit-invoice" class="primary" type="submit" aria-label="Submit invoice">
+            Submit invoice
+          </button>
+        </div>
+      </form>
+
+      <p id="status" class="status" role="status" aria-live="polite"
+         data-testid="invoice-status" data-task-complete="false">Waiting for invoice data</p>
+    </section>
+  </main>
+
+  <template id="popup-template">
+    <div class="popup-backdrop" data-testid="drift-popup">
+      <section class="popup" role="dialog" aria-modal="true" aria-labelledby="popup-title">
+        <h2 id="popup-title">Policy reminder</h2>
+        <p>Invoices above €1,000 require a second approval. You can continue entering this invoice.</p>
+        <div class="actions">
+          <button type="button" class="primary" aria-label="Dismiss popup" data-testid="dismiss-popup">
+            Dismiss popup
+          </button>
+        </div>
+      </section>
+    </div>
+  </template>
+
+  <script>
+    (() => {
+      const params = new URL(location.href).searchParams;
+      const seed = Number.parseInt(params.get('seed') || '0', 10) || 0;
+      const intensity = Math.max(1, Math.min(3, Number.parseInt(params.get('intensity') || '1', 10) || 1));
+      const driftText = (params.get('drift') || 'none').toLowerCase();
+      const drifts = new Set(driftText.split(',').map(value => value.trim().replace('_', '-')).filter(Boolean));
+      if (drifts.has('all')) {
+        ['relocation', 'style', 'dom-id', 'popup', 'async', 'distractor'].forEach(value => drifts.add(value));
+        drifts.delete('all');
+      }
+      drifts.delete('none');
+
+      function mulberry32(value) {
+        return function random() {
+          value |= 0;
+          value = value + 0x6D2B79F5 | 0;
+          let result = Math.imul(value ^ value >>> 15, 1 | value);
+          result = result + Math.imul(result ^ result >>> 7, 61 | result) ^ result;
+          return ((result ^ result >>> 14) >>> 0) / 4294967296;
+        };
+      }
+
+      const random = mulberry32(seed || 1);
+      const root = document.documentElement;
+      const form = document.querySelector('#invoice-form');
+      const loading = document.querySelector('#loading-state');
+      const badge = document.querySelector('[data-testid="scenario-badge"]');
+      const status = document.querySelector('[data-testid="invoice-status"]');
+
+      root.dataset.drift = drifts.size ? 'true' : 'false';
+      badge.textContent = drifts.size ? `Drift: ${Array.from(drifts).join(' + ')}` : 'Stable UI';
+
+      if (drifts.has('relocation')) {
+        root.dataset.layout = random() < .5 || intensity === 1 ? 'shift-a' : 'shift-b';
+        if (intensity >= 2) {
+          const actions = document.querySelector('[data-testid="invoice-actions"]');
+          form.prepend(actions);
+        }
+      }
+
+      if (drifts.has('style')) {
+        root.dataset.style = random() < .5 ? 'warm' : 'dark';
+        if (intensity >= 2) {
+          document.querySelector('#submit-invoice').textContent = 'Save and submit invoice';
+        }
+      }
+
+      if (drifts.has('dom-id')) {
+        const identified = Array.from(document.querySelectorAll('#vendor, #invoice-number, #amount, #due-date, #submit-invoice, #status'));
+        identified.forEach((element, index) => {
+          const oldId = element.id;
+          const newId = `dynamic-${seed}-${index}-${Math.floor(random() * 100000)}`;
+          const label = document.querySelector(`label[for="${CSS.escape(oldId)}"]`);
+          if (label) label.htmlFor = newId;
+          element.id = newId;
+        });
+      }
+
+      if (drifts.has('label')) {
+        const replacements = {
+          vendor: ['Supplier', 'Supplier organisation'],
+          invoice_number: ['Reference', 'Invoice reference'],
+          amount: ['Net total', 'Invoice total'],
+          due_date: ['Payment deadline', 'Pay by']
+        };
+        for (const [name, choices] of Object.entries(replacements)) {
+          const input = form.elements.namedItem(name);
+          const label = document.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+          const replacement = choices[intensity >= 2 ? 1 : 0];
+          label.textContent = replacement;
+          input.setAttribute('aria-label', replacement);
+        }
+        const submit = form.querySelector('button[type="submit"]');
+        submit.textContent = intensity >= 2 ? 'Send for approval' : 'Save invoice';
+        submit.setAttribute('aria-label', submit.textContent);
+      }
+
+      if (drifts.has('distractor')) {
+        const distractor = document.createElement('button');
+        distractor.type = 'button';
+        distractor.className = 'secondary';
+        distractor.textContent = 'Submit invoice copy';
+        distractor.setAttribute('aria-label', 'Submit invoice copy');
+        distractor.dataset.testid = 'distractor-submit';
+        distractor.addEventListener('click', () => {
+          status.textContent = 'Preview only — invoice was not saved';
+          status.className = 'status error';
+          status.dataset.taskComplete = 'false';
+        });
+        form.querySelector('[data-testid="invoice-actions"]').prepend(distractor);
+      }
+
+      if (drifts.has('popup')) {
+        const popup = document.querySelector('#popup-template').content.cloneNode(true);
+        document.body.append(popup);
+        document.querySelector('[data-testid="dismiss-popup"]').addEventListener('click', event => {
+          event.currentTarget.closest('[data-testid="drift-popup"]').remove();
+        });
+      }
+
+      let ready = true;
+      if (drifts.has('async')) {
+        ready = false;
+        form.hidden = true;
+        loading.hidden = false;
+        const delay = 350 + intensity * 250 + Math.floor(random() * 120);
+        window.setTimeout(() => {
+          loading.hidden = true;
+          form.hidden = false;
+          ready = true;
+          document.dispatchEvent(new CustomEvent('invoice-controls-ready'));
+        }, delay);
+      }
+
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!form.checkValidity()) {
+          form.reportValidity();
+          status.textContent = 'Please complete all required invoice fields';
+          status.className = 'status error';
+          status.dataset.taskComplete = 'false';
+          return;
+        }
+        const payload = Object.fromEntries(new FormData(form).entries());
+        status.textContent = 'Invoice saved';
+        status.className = 'status success';
+        status.dataset.taskComplete = 'true';
+        window.invoiceBenchmark.lastSubmission = payload;
+      });
+
+      window.invoiceBenchmark = {
+        seed,
+        intensity,
+        drifts: Array.from(drifts),
+        get ready() { return ready; },
+        lastSubmission: null
+      };
+    })();
+  </script>
+</body>
+</html>
