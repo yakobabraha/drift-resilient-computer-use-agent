@@ -127,3 +127,19 @@ comma-separated.
 
 `label` drift is intentionally reserved for the future VLM recovery path: it
 changes accessible names as well as visible labels.
+
+### Existing hybrid agent on the invoice app
+
+The integration runner connects `HierarchicalHybridAgent` directly to
+`PlaywrightEnvironment` and emits episode traces plus aggregate metrics:
+
+```powershell
+.venv\Scripts\python.exe demos\run_invoice_hybrid.py --drift none --headed
+.venv\Scripts\python.exe demos\run_invoice_hybrid.py --drift relocation,dom-id --intensity 2
+.venv\Scripts\python.exe demos\run_invoice_hybrid.py --episodes 2 --fixed-seed
+```
+
+This milestone uses `--threshold 0.25` as a clearly labelled structural
+bootstrap. The production threshold and popup/async/label recovery require the
+real VLM reasoner in the next milestone; the runner rejects those modes rather
+than silently claiming support.

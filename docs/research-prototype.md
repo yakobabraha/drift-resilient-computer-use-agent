@@ -72,6 +72,22 @@ a deliberate challenge for the real VLM fallback. The application exposes
 only normal browser state plus a final submitted payload for evaluator tests;
 the agent observation does not contain ground-truth target coordinates.
 
+### Hybrid-agent connection
+
+`demos/run_invoice_hybrid.py` now runs the existing
+`HierarchicalHybridAgent` against the real browser environment and prints the
+standard `StepTrace` records. The first live episode has no visual anchors and
+the simulator-only `OracleVLM` cannot recover without its synthetic
+`ground_truth`. Until the real VLM adapter is implemented, the runner therefore
+uses a documented bootstrap threshold of `0.25`; an exact structural match has
+enough confidence to execute and seed the visual anchor cache.
+
+The pre-VLM integration supports stable semantics (`none`, `relocation`,
+`style`, `dom-id`, and `distractor`). It deliberately rejects `popup`, `async`,
+and `label` modes, because reporting them as supported would hide the missing
+recovery component. Wall-clock episode time is reported separately from the
+architecture's configured latency model.
+
 ## Production integration
 
 Two narrow interfaces isolate real systems:
