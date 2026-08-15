@@ -7,6 +7,7 @@ from .config import AgentConfig
 from .models import Action, ActionType, EpisodeResult, Observation, Rect, StepTrace, Task
 from .perception import AnchorCache, DOMTransducer, HybridPerception
 from .reasoning import DeliberativeReasoner, OracleVLM
+from .world_model import StructuralMediator, StructuralWorldModel
 
 
 class Environment(Protocol):
@@ -32,18 +33,43 @@ class HierarchicalHybridAgent:
         self,
         config: AgentConfig | None = None,
         reasoner: DeliberativeReasoner | None = None,
+        structural_mediator: StructuralMediator | None = None,
     ):
         self.config = config or AgentConfig()
         self.reasoner = reasoner or OracleVLM()
         self.perception = HybridPerception(
             DOMTransducer(), AnchorCache(self.config), self.config
         )
+        self.structural_mediator = structural_mediator or StructuralMediator()
+        self.world_model: StructuralWorldModel | None = None
 
     def _deliberate(self, observation: Observation, step) -> tuple[Action, float]:
         action = self.reasoner.reason(observation, step)
         measured = getattr(self.reasoner, "last_latency_ms", None)
         latency = float(measured) if measured is not None else self.config.vlm_latency_ms
         return action, latency
+
+    def _blocked_by_world_model(self, bounds: Rect | None) -> bool:
+        """Use the explicit graph to inhibit reflexes behind modal blockers."""
+        if bounds is None or self.world_model is None:
+            return False
+        x, y = bounds.center
+        candidates = [
+            entity
+            for entity in self.world_model.scene_graph.entities.values()
+            if (
+                entity.role in DOMTransducer.INTERACTIVE_ROLES
+                and entity.bounds.x <= x < entity.bounds.x + entity.bounds.width
+                and entity.bounds.y <= y < entity.bounds.y + entity.bounds.height
+            )
+        ]
+        if not candidates:
+            return False
+        target = min(
+            candidates,
+            key=lambda entity: entity.bounds.width * entity.bounds.height,
+        )
+        return bool(self.world_model.scene_graph.blockers_of(target.entity_id))
 
     @staticmethod
     def _anchor_bounds(
@@ -53,19 +79,41 @@ class HierarchicalHybridAgent:
     ) -> Rect | None:
         if action.point is not None:
             x, y = action.point
-            for node in observation.dom:
-                bounds = node.bounds
+            candidates = [
+                node
+                for node in observation.dom
                 if (
-                    bounds.x <= x < bounds.x + bounds.width
-                    and bounds.y <= y < bounds.y + bounds.height
-                ):
-                    return bounds
+                    node.role in DOMTransducer.INTERACTIVE_ROLES
+                    and node.enabled
+                    and node.visible
+                    and (
+                        node.bounds.x <= x < node.bounds.x + node.bounds.width
+                        and node.bounds.y <= y < node.bounds.y + node.bounds.height
+                    )
+                )
+            ]
+            if candidates:
+                return min(
+                    candidates,
+                    key=lambda node: node.bounds.width * node.bounds.height,
+                ).bounds
+            enclosing = [
+                node.bounds
+                for node in observation.dom
+                if (
+                    node.bounds.x <= x < node.bounds.x + node.bounds.width
+                    and node.bounds.y <= y < node.bounds.y + node.bounds.height
+                )
+            ]
+            if enclosing:
+                return min(enclosing, key=lambda bounds: bounds.width * bounds.height)
             height, width = observation.screenshot.shape[:2]
             return Rect(x - 24, y - 16, 48, 32).clamp(width, height)
         return fallback
 
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:
         observation = environment.reset(task, seed)
+        self.world_model = self.structural_mediator.analyze(observation)
         traces: list[StepTrace] = []
         task_cursor = 0
         attempts = 0
@@ -73,7 +121,12 @@ class HierarchicalHybridAgent:
             step = task.steps[task_cursor]
             fused = self.perception.resolve(observation, step.target)
             perturbed = bool(observation.metadata.get("perturbed"))
-            if fused.bounds is not None and fused.confidence >= self.config.confidence_threshold:
+            reflex_blocked = self._blocked_by_world_model(fused.bounds)
+            if (
+                fused.bounds is not None
+                and fused.confidence >= self.config.confidence_threshold
+                and not reflex_blocked
+            ):
                 action = Action(
                     step.action,
                     step.target,
@@ -139,6 +192,7 @@ class HierarchicalHybridAgent:
                         self.perception.reanchor(step.target, observation, anchor_bounds)
                     task_cursor += 1
             observation = environment.observe()
+            self.world_model = self.structural_mediator.analyze(observation)
         return EpisodeResult(task.name, environment.is_complete(), tuple(traces))
 
 

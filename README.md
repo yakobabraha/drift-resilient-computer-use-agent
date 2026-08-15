@@ -156,3 +156,32 @@ For an API-free smoke test, retain the earlier structural bootstrap:
 
 Offline bootstrap uses threshold `0.25` by default and deliberately rejects
 `popup`, `async`, and `label`, because those require deliberate recovery.
+
+### Structural world model
+
+The controlled Playwright path now implements the paper's next two pattern
+boundaries without merging them into the reflex controller:
+
+- `VisualHierarchySynthesizer` transforms flat observed UI nodes into a tree
+  of screen, region, form, dialog, group, table, row, label, status, and
+  control nodes. Explicit browser ancestry is preferred; geometric containment
+  is the fallback for future visual-only/PiP observations.
+- `SemanticSceneGraphBuilder` transforms that hierarchy into an immutable,
+  queryable graph with `contains`, `labels`, `submits`, `blocks`, `above`, and
+  `left_of` relations.
+- `StructuralMediator` creates one structural snapshot per observation and the
+  hybrid agent exposes its latest snapshot as `agent.world_model`.
+
+For example, the graph can query the Vendor textbox inside `invoice-form`,
+verify that the Submit control submits that form, and identify a modal Policy
+dialog as a blocker of both the form and its contained controls. Relocation can
+change coordinates without changing these semantic relations.
+
+The current controller uses one graph safety fact immediately: a target behind
+an explicit modal blocker is not allowed onto the fast reflex path, even when
+its cached/structural confidence would otherwise exceed the threshold. Control
+is routed to the supervisor so the blocker can be handled first.
+
+This milestone intentionally does not add planning behavior. The scene graph
+is the explicit world-model interface that the next planner/replanner milestone
+will consume.

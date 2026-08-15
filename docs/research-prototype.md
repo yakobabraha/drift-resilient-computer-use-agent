@@ -110,6 +110,31 @@ Two narrow interfaces isolate real systems:
 
 No policy code needs to change.
 
+## Visual hierarchy and semantic scene graph
+
+The structural mediation layer now implements the third and fourth pattern
+boundaries from the reference architecture. Browser observations include both
+interactive controls and compact structural nodes such as forms, field groups,
+labels, dialogs, and status regions. `VisualHierarchySynthesizer` converts this
+flat observation into a parent-child tree. It uses explicit ancestry when the
+environment supplies it and the paper's geometric containment rule otherwise.
+
+`SemanticSceneGraphBuilder` then creates a separate static world model for the
+observation. Its entities preserve role, semantic name, bounds, enabled state,
+and source attributes. Its relations currently cover hierarchy (`contains`),
+semantics (`labels`), function (`submits`, `blocks`), and spatial constraints
+(`above`, `left_of`). Queries support relative addressing such as "Vendor
+textbox within invoice form" and propagate a modal form blocker to contained
+controls.
+
+`StructuralMediator` owns this analyze step, and `HierarchicalHybridAgent`
+stores the latest immutable snapshot in `world_model`. The reflex decision is
+unchanged except for one explicit safety query: a target with a modal blocker
+is inhibited from entering the fast path and is routed to the supervisor. The
+world model is deliberately planner-ready, not a hidden planner. An explicit
+goal/plan/planner and postcondition verifier remain the next architectural
+layer.
+
 The cache persists across episodes because the target scenario is a repeated
 enterprise workflow. Episode zero bootstraps anchors through the VLM; later
 episodes amortize that cost. Use fixed seeds and report the drift distribution,

@@ -1,9 +1,10 @@
 """Real browser backend for the resilient-CUA environment protocol.
 
 The agent remains synchronous, so this adapter intentionally uses Playwright's
-sync API.  Observations contain a viewport screenshot and a compact set of
-visible interactive DOM nodes.  Actions are executed by viewport coordinates,
-which keeps the backend compatible with visual anchors and VLM-produced points.
+sync API. Observations contain a viewport screenshot plus compact interactive
+and structural DOM nodes. Actions are executed by viewport coordinates, which
+keeps the backend compatible with visual anchors and VLM-produced points while
+giving the structural loop enough information to synthesize UI hierarchy.
 """
 
 from __future__ import annotations
@@ -25,11 +26,14 @@ from .models import Action, ActionType, DOMNode, Observation, Rect, Task
 CompletionCheck = Callable[[Page], bool]
 
 
-_INTERACTIVE_NODE_SCRIPT = r"""
+_UI_NODE_SCRIPT = r"""
 () => {
   const selector = [
     'button', 'input', 'textarea', 'select', 'a[href]',
-    '[role]', '[contenteditable="true"]', '[tabindex]'
+    '[role]', '[contenteditable="true"]', '[tabindex]',
+    'form', 'fieldset', 'label', 'table', 'thead', 'tbody', 'tr',
+    'section[aria-label]', 'section[aria-labelledby]', '[data-field]',
+    '[data-ui-kind]', '[data-testid="invoice-actions"]'
   ].join(',');
 
   function visible(element, rect) {
@@ -75,6 +79,15 @@ _INTERACTIVE_NODE_SCRIPT = r"""
     }
     const parentLabel = element.closest('label');
     if (parentLabel && parentLabel.innerText.trim()) return parentLabel.innerText.trim();
+    const field = element.getAttribute('data-field');
+    if (field) return field.replace(/[-_]+/g, ' ').trim();
+    const testId = element.getAttribute('data-testid');
+    if (testId && ['form', 'fieldset', 'section', 'div'].includes(element.tagName.toLowerCase())) {
+      return testId.replace(/[-_]+/g, ' ').trim();
+    }
+    if (['form', 'fieldset', 'table', 'thead', 'tbody', 'tr'].includes(element.tagName.toLowerCase())) {
+      return (element.id || element.getAttribute('name') || element.tagName).replace(/[-_]+/g, ' ').trim();
+    }
     return (
       element.getAttribute('alt') || element.getAttribute('placeholder') ||
       element.getAttribute('title') || element.innerText ||
@@ -82,22 +95,37 @@ _INTERACTIVE_NODE_SCRIPT = r"""
     ).trim();
   }
 
-  const seen = new Set();
-  return Array.from(document.querySelectorAll(selector)).flatMap((element, index) => {
-    if (seen.has(element)) return [];
-    seen.add(element);
+  const elements = Array.from(document.querySelectorAll(selector));
+  const idByElement = new Map();
+  const usedIds = new Map();
+  elements.forEach((element, index) => {
+    const tag = element.tagName.toLowerCase();
+    let base = element.id || element.getAttribute('data-testid') ||
+      element.getAttribute('name');
+    if (!base && element.getAttribute('data-field')) {
+      base = `data-field-${element.getAttribute('data-field')}`;
+    }
+    if (!base) base = `dom-${tag}-${index}`;
+    const count = usedIds.get(base) || 0;
+    usedIds.set(base, count + 1);
+    idByElement.set(element, count === 0 ? base : `${base}-${count + 1}`);
+  });
+
+  const records = elements.flatMap(element => {
     const rect = element.getBoundingClientRect();
     if (!visible(element, rect)) return [];
     const tag = element.tagName.toLowerCase();
-    const id = element.id || element.getAttribute('data-testid') ||
-      element.getAttribute('name') || `${tag}-${index}`;
+    const parent = element.parentElement ? element.parentElement.closest(selector) : null;
     const attrs = {};
-    for (const key of ['id', 'type', 'name', 'placeholder', 'aria-label', 'data-testid']) {
+    for (const key of [
+      'id', 'type', 'name', 'placeholder', 'aria-label', 'aria-labelledby',
+      'aria-modal', 'for', 'data-testid', 'data-field', 'data-ui-kind'
+    ]) {
       const value = element.getAttribute(key);
       if (value !== null) attrs[key] = value;
     }
     return [{
-      node_id: id,
+      node_id: idByElement.get(element),
       tag,
       role: roleOf(element),
       name: nameOf(element),
@@ -107,9 +135,17 @@ _INTERACTIVE_NODE_SCRIPT = r"""
       },
       visible: true,
       enabled: !element.disabled && element.getAttribute('aria-disabled') !== 'true',
-      attributes: attrs
+      attributes: attrs,
+      parent_id: parent ? idByElement.get(parent) : null
     }];
   });
+  const interactiveRoles = new Set([
+    'button', 'checkbox', 'combobox', 'link', 'menuitem', 'option',
+    'radio', 'slider', 'spinbutton', 'switch', 'tab', 'textbox'
+  ]);
+  return records.sort((first, second) =>
+    Number(!interactiveRoles.has(first.role)) - Number(!interactiveRoles.has(second.role))
+  );
 }
 """
 
@@ -255,7 +291,7 @@ class PlaywrightEnvironment:
         return self.observe()
 
     def observe(self) -> Observation:
-        raw_nodes = self.page.evaluate(_INTERACTIVE_NODE_SCRIPT)
+        raw_nodes = self.page.evaluate(_UI_NODE_SCRIPT)
         nodes: list[DOMNode] = []
         for raw in raw_nodes:
             bounds = raw["bounds"]
@@ -272,6 +308,11 @@ class PlaywrightEnvironment:
                     visible=bool(raw["visible"]),
                     enabled=bool(raw["enabled"]),
                     attributes={str(k): str(v) for k, v in raw["attributes"].items()},
+                    parent_id=(
+                        str(raw["parent_id"])
+                        if raw.get("parent_id") is not None
+                        else None
+                    ),
                 )
             )
         png = self.page.screenshot(type="png")

@@ -69,6 +69,10 @@ class DOMNode:
     visible: bool = True
     enabled: bool = True
     attributes: Mapping[str, str] = field(default_factory=dict)
+    # Nearest observed structural ancestor. Browser environments can provide
+    # this directly; visual-only environments may leave it empty and let the
+    # hierarchy synthesizer infer containment geometrically.
+    parent_id: str | None = None
 
 
 @dataclass(frozen=True)
