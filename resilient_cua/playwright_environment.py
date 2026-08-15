@@ -119,10 +119,14 @@ _UI_NODE_SCRIPT = r"""
     const attrs = {};
     for (const key of [
       'id', 'type', 'name', 'placeholder', 'aria-label', 'aria-labelledby',
-      'aria-modal', 'for', 'data-testid', 'data-field', 'data-ui-kind'
+      'aria-modal', 'for', 'data-testid', 'data-field', 'data-ui-kind',
+      'data-task-complete'
     ]) {
       const value = element.getAttribute(key);
       if (value !== null) attrs[key] = value;
+    }
+    if (['input', 'textarea', 'select'].includes(tag)) {
+      attrs.value = String(element.value || '');
     }
     return [{
       node_id: idByElement.get(element),

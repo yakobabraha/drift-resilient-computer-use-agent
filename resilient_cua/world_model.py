@@ -18,9 +18,9 @@ class StructuralWorldModel:
 
 
 class StructuralMediator:
-    """structural loop for one immutable observation.
+    """Run the structural loop for one immutable observation.
 
-    behind a separate component lets the synchronous prototype
+    Keeping this behind a separate component lets the synchronous prototype
     move to an asynchronous structural loop later without coupling hierarchy
     or graph construction to the reflex executor.
     """

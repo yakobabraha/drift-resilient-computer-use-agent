@@ -131,9 +131,36 @@ controls.
 stores the latest immutable snapshot in `world_model`. The reflex decision is
 unchanged except for one explicit safety query: a target with a modal blocker
 is inhibited from entering the fast path and is routed to the supervisor. The
-world model is deliberately planner-ready, not a hidden planner. An explicit
-goal/plan/planner and postcondition verifier remain the next architectural
-layer.
+world model is deliberately planner-ready, not a hidden planner. The explicit
+goal and planning layer is described below; post-action plan execution and
+verification remain a separate coordinator responsibility.
+
+## Goal and deterministic planning model
+
+The deliberative layer now has explicit, domain-neutral planning contracts:
+`Goal`, `EntityQuery`, `Condition`, `PlanStep`, and `Plan`. An `EntityQuery`
+separates stable semantic intent (for example, `Vendor`) from observable graph
+constraints (for example, a textbox whose form name is `vendor` within
+`invoice-form`). This allows UI labels to drift without rewriting the business
+goal.
+
+Preconditions and postconditions are executable predicates over the scene
+graph. The initial condition vocabulary covers entity existence, absence,
+enabled state, modal blocking, property equality, and semantic status text.
+This makes the plan auditable and prepares the execution monitor to distinguish
+grounding failure from failed state transition.
+
+`InvoicePlanner` is deliberately deterministic. Given `INVOICE_GOAL` and the
+current `SemanticSceneGraph`, it omits already-satisfied fields and produces
+the remaining entry steps plus submission. Field steps require the form and
+target to exist, the control to be enabled and unblocked, and expect the field
+value as their postcondition. Submission requires all field values and expects
+both the application completion flag and `Invoice saved` status.
+
+The planner does not return pixels and does not call a VLM. Grounding remains
+in the Reflex/Supervisor layers. The legacy `INVOICE_TASK` path remains for
+regression compatibility; direct plan execution and post-action replanning are
+the following coordinator milestone.
 
 The cache persists across episodes because the target scenario is a repeated
 enterprise workflow. Episode zero bootstraps anchors through the VLM; later

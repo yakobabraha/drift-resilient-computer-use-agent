@@ -6,16 +6,31 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from .models import ActionType, Task, TaskStep
+from .planning import Goal
 from .playwright_environment import PlaywrightEnvironment
 
+
+INVOICE_GOAL = Goal(
+    "invoice_saved",
+    {
+        "vendor": "ACME GmbH",
+        "invoice_number": "INV-2026-0042",
+        "amount": "1499.00",
+        "due_date": "2026-09-30",
+    },
+)
 
 INVOICE_TASK = Task(
     "controlled-invoice-entry",
     (
-        TaskStep("Vendor", ActionType.TYPE, "ACME GmbH"),
-        TaskStep("Invoice number", ActionType.TYPE, "INV-2026-0042"),
-        TaskStep("Amount", ActionType.TYPE, "1499.00"),
-        TaskStep("Due date", ActionType.TYPE, "2026-09-30"),
+        TaskStep("Vendor", ActionType.TYPE, INVOICE_GOAL.parameters["vendor"]),
+        TaskStep(
+            "Invoice number",
+            ActionType.TYPE,
+            INVOICE_GOAL.parameters["invoice_number"],
+        ),
+        TaskStep("Amount", ActionType.TYPE, INVOICE_GOAL.parameters["amount"]),
+        TaskStep("Due date", ActionType.TYPE, INVOICE_GOAL.parameters["due_date"]),
         TaskStep("Submit invoice", ActionType.CLICK),
     ),
 )

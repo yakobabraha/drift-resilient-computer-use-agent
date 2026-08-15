@@ -182,6 +182,27 @@ an explicit modal blocker is not allowed onto the fast reflex path, even when
 its cached/structural confidence would otherwise exceed the threshold. Control
 is routed to the supervisor so the blocker can be handled first.
 
-This milestone intentionally does not add planning behavior. The scene graph
-is the explicit world-model interface that the next planner/replanner milestone
-will consume.
+The scene graph remains independent from planning behavior; it is the explicit
+world-model interface consumed by the planner described below.
+
+### Deterministic invoice planner
+
+The planner boundary is now explicit. `Goal` describes the desired outcome,
+`Plan` contains remaining semantic work, and every `PlanStep` contains an
+`EntityQuery`, action, optional value, preconditions, and postconditions.
+Conditions are executable queries over the current `SemanticSceneGraph`, not
+free-form prompt text.
+
+`InvoicePlanner` consumes the current graph and the `invoice_saved` goal. It:
+
+- omits fields whose graph `value` already matches the goal;
+- addresses controls relative to `invoice-form`, without coordinates;
+- requires targets to exist, be enabled, and be unblocked;
+- requires all field values to match before submission; and
+- considers the goal complete only when the status reports `Invoice saved` or
+  `data-task-complete=true`.
+
+The static `INVOICE_TASK` remains as the backward-compatible executor fixture,
+but its values now come from `INVOICE_GOAL`. The next milestone will make an
+execution coordinator consume `PlanStep` objects directly and verify their
+postconditions after every action.

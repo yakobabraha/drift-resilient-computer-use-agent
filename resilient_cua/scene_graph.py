@@ -117,6 +117,7 @@ class SemanticSceneGraph:
     def find(
         self,
         *,
+        entity_id: str | None = None,
         kind: HierarchyNodeKind | str | None = None,
         role: str | None = None,
         name: str | None = None,
@@ -131,6 +132,8 @@ class SemanticSceneGraph:
         matches = []
         for entity in self.entities.values():
             if entity.entity_id == self.root_id:
+                continue
+            if entity_id is not None and entity.entity_id != entity_id:
                 continue
             if expected_kind is not None and entity.kind != expected_kind:
                 continue
