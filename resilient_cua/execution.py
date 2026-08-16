@@ -1,0 +1,193 @@
+"""Closed-loop execution of semantic plans over the hybrid controller."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .agent import Environment, HierarchicalHybridAgent
+from .models import Action, EpisodeResult, Observation, StepTrace, Task, TaskStep
+from .planning import Goal, Plan, PlanStep, Planner
+from .world_model import StructuralWorldModel
+
+
+@dataclass(frozen=True)
+class PlanExecutionTrace:
+    """Auditable record of one closed-loop execution attempt."""
+
+    attempt: int
+    plan_revision: int
+    plan_step_id: str
+    semantic_target: str
+    action: Action
+    confidence: float
+    path: str
+    preconditions_satisfied: bool
+    action_succeeded: bool
+    postconditions_satisfied: bool
+    accepted: bool
+    perturbed: bool
+    latency_ms: float
+
+
+@dataclass(frozen=True)
+class PlanExecutionResult:
+    goal: Goal
+    success: bool
+    plans_created: int
+    final_plan: Plan
+    traces: tuple[PlanExecutionTrace, ...]
+
+    @property
+    def latency_ms(self) -> float:
+        return sum(trace.latency_ms for trace in self.traces)
+
+    def as_episode_result(self, task_name: str | None = None) -> EpisodeResult:
+        """Project the richer trace onto the existing evaluation contract."""
+        return EpisodeResult(
+            task_name or self.goal.name,
+            self.success,
+            tuple(
+                StepTrace(
+                    step=trace.attempt,
+                    target=trace.semantic_target,
+                    action=trace.action,
+                    confidence=trace.confidence,
+                    path=trace.path,
+                    # An action counts as successful only when its declared
+                    # semantic effect was observed, not merely when a click or
+                    # keystroke was accepted by the environment.
+                    success=trace.accepted,
+                    perturbed=trace.perturbed,
+                    latency_ms=trace.latency_ms,
+                )
+                for trace in self.traces
+            ),
+        )
+
+
+class ExecutionCoordinator:
+    """Connect planning, grounding, acting, verification and replanning.
+
+    The coordinator executes only the first step of each plan.  It then takes
+    a fresh observation, rebuilds the Semantic Scene Graph, verifies the
+    step's postconditions, and asks the planner for a new plan.  Consequently,
+    stale multi-step plans are never executed open loop.
+    """
+
+    def __init__(
+        self,
+        planner: Planner,
+        controller: HierarchicalHybridAgent | None = None,
+    ) -> None:
+        self.planner = planner
+        self.controller = controller or HierarchicalHybridAgent()
+        self.world_model: StructuralWorldModel | None = None
+
+    @staticmethod
+    def _controller_step(step: PlanStep) -> TaskStep:
+        return TaskStep(
+            target=step.target.semantic_name,
+            action=step.action,
+            value=step.value,
+        )
+
+    def _analyze(self, observation: Observation) -> StructuralWorldModel:
+        world = self.controller.structural_mediator.analyze(observation)
+        self.world_model = world
+        self.controller.world_model = world
+        return world
+
+    def run(
+        self,
+        environment: Environment,
+        goal: Goal,
+        *,
+        seed: int = 0,
+        bootstrap_task: Task | None = None,
+    ) -> PlanExecutionResult:
+        """Pursue ``goal`` until its graph conditions hold or budget expires.
+
+        ``bootstrap_task`` is only an adapter for environments whose reset or
+        success checks still use the legacy static Task API.  Planning and
+        progress are always governed by the Goal and Semantic Scene Graph.
+        """
+        reset_task = bootstrap_task or Task(goal.name, ())
+        observation = environment.reset(reset_task, seed)
+        world = self._analyze(observation)
+        plan = self.planner.create_plan(goal, world.scene_graph)
+        plans_created = 1
+        traces: list[PlanExecutionTrace] = []
+        recovery_step_id: str | None = None
+
+        while not plan.complete and len(traces) < self.controller.config.max_steps:
+            step = plan.steps[0]
+            graph = world.scene_graph
+            preconditions_satisfied = step.preconditions_satisfied(graph)
+            resolved = step.target.resolve(graph)
+            observed_target = resolved[0].name if resolved else None
+
+            recovering = (
+                preconditions_satisfied and recovery_step_id == step.step_id
+            )
+            decision = self.controller.decide_action(
+                observation,
+                self._controller_step(step),
+                observed_target=observed_target,
+                force_deliberate=not preconditions_satisfied or recovering,
+                recovery=recovering,
+            )
+
+            action_succeeded = environment.execute(decision.action)
+            next_observation = environment.observe()
+            next_world = self._analyze(next_observation)
+            postconditions_satisfied = step.postconditions_satisfied(
+                next_world.scene_graph
+            )
+            accepted = action_succeeded and postconditions_satisfied
+
+            if accepted:
+                # Learn under the stable planner identity, while cropping the
+                # control resolved in the pre-action graph.
+                if resolved:
+                    self.controller.perception.reanchor(
+                        step.target.semantic_name,
+                        observation,
+                        resolved[0].bounds,
+                    )
+                recovery_step_id = None
+            elif preconditions_satisfied:
+                # A low-level API may report success even though the semantic
+                # effect did not occur.  Force the supervisor on the next
+                # attempt instead of repeating the same reflex indefinitely.
+                recovery_step_id = step.step_id
+
+            traces.append(
+                PlanExecutionTrace(
+                    attempt=len(traces) + 1,
+                    plan_revision=plans_created,
+                    plan_step_id=step.step_id,
+                    semantic_target=step.target.semantic_name,
+                    action=decision.action,
+                    confidence=decision.confidence,
+                    path=decision.path,
+                    preconditions_satisfied=preconditions_satisfied,
+                    action_succeeded=action_succeeded,
+                    postconditions_satisfied=postconditions_satisfied,
+                    accepted=accepted,
+                    perturbed=bool(observation.metadata.get("perturbed")),
+                    latency_ms=decision.latency_ms,
+                )
+            )
+
+            observation = next_observation
+            world = next_world
+            plan = self.planner.create_plan(goal, world.scene_graph)
+            plans_created += 1
+
+        return PlanExecutionResult(
+            goal=goal,
+            success=plan.complete,
+            plans_created=plans_created,
+            final_plan=plan,
+            traces=tuple(traces),
+        )

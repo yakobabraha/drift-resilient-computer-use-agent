@@ -128,12 +128,10 @@ textbox within invoice form" and propagate a modal form blocker to contained
 controls.
 
 `StructuralMediator` owns this analyze step, and `HierarchicalHybridAgent`
-stores the latest immutable snapshot in `world_model`. The reflex decision is
-unchanged except for one explicit safety query: a target with a modal blocker
-is inhibited from entering the fast path and is routed to the supervisor. The
-world model is deliberately planner-ready, not a hidden planner. The explicit
-goal and planning layer is described below; post-action plan execution and
-verification remain a separate coordinator responsibility.
+stores the latest immutable snapshot in `world_model`. A target with a modal
+blocker is inhibited from entering the fast path and is routed to the
+supervisor. The world model is deliberately planner-ready, not a hidden
+planner. The explicit goal, planning, and execution layers are described below.
 
 ## Goal and deterministic planning model
 
@@ -159,8 +157,28 @@ both the application completion flag and `Invoice saved` status.
 
 The planner does not return pixels and does not call a VLM. Grounding remains
 in the Reflex/Supervisor layers. The legacy `INVOICE_TASK` path remains for
-regression compatibility; direct plan execution and post-action replanning are
-the following coordinator milestone.
+regression compatibility.
+
+## Execution coordinator and state-transition verification
+
+`ExecutionCoordinator` implements the closed control loop between planning and
+the existing hybrid controller. It executes only the current plan's first
+step. Preconditions are evaluated against the current graph before grounding.
+If they fail, the supervisor may dismiss a blocker or wait for asynchronous UI
+state without incorrectly advancing the plan.
+
+After every action, the coordinator observes the UI, synthesizes a new
+hierarchy, rebuilds the graph, and evaluates the step's postconditions. Raw
+environment success and semantic success are recorded separately. Only the
+latter accepts task progress. A reflex whose action reports success but fails
+to produce its declared effect is routed through recovery instead of being
+repeated indefinitely.
+
+Finally, the planner is called again on every new graph. This receding-horizon
+behavior makes already-satisfied steps disappear and prevents later actions
+from being executed against stale state. The resulting trace records plan
+revision, precondition status, controller path, raw action outcome,
+postcondition status, and latency for every attempt.
 
 The cache persists across episodes because the target scenario is a repeated
 enterprise workflow. Episode zero bootstraps anchors through the VLM; later

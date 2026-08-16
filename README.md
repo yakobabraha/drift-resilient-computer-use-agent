@@ -202,7 +202,30 @@ free-form prompt text.
 - considers the goal complete only when the status reports `Invoice saved` or
   `data-task-complete=true`.
 
-The static `INVOICE_TASK` remains as the backward-compatible executor fixture,
-but its values now come from `INVOICE_GOAL`. The next milestone will make an
-execution coordinator consume `PlanStep` objects directly and verify their
-postconditions after every action.
+The static `INVOICE_TASK` remains as a backward-compatible environment fixture,
+but its values now come from `INVOICE_GOAL`.
+
+### Closed-loop plan execution
+
+`ExecutionCoordinator` now connects the symbolic and reactive layers. It never
+executes a whole plan open loop. For each attempt it:
+
+1. takes only the first step of the current plan;
+2. checks its graph preconditions;
+3. grounds the stable semantic target through the hybrid reflex, or invokes the
+   supervisor when the target is blocked, missing, low-confidence, or under
+   recovery;
+4. executes one action and observes the UI again;
+5. rebuilds the hierarchy and Semantic Scene Graph;
+6. accepts progress only when the declared postconditions are observable; and
+7. creates a fresh plan from the new state.
+
+The execution trace records both low-level action success and semantic
+postcondition success. Therefore, a click API returning success cannot silently
+advance the workflow if the invoice state did not actually change. A failed
+reflex is forced through the recovery controller on the next attempt.
+
+Stable and observed identities also remain separate during execution. Under
+label drift the planner target can remain `Vendor`, the graph can resolve
+`Supplier organisation`, and the learned visual anchor is still stored under
+the stable `Vendor` identity.

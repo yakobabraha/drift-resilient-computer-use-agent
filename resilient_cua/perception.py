@@ -142,8 +142,24 @@ class HybridPerception:
     anchors: AnchorCache
     config: AgentConfig
 
-    def resolve(self, observation: Observation, target: str) -> FusedTarget:
-        pam = self.transducer.transduce(observation.dom, target)
+    def resolve(
+        self,
+        observation: Observation,
+        target: str,
+        *,
+        observed_target: str | None = None,
+    ) -> FusedTarget:
+        """Ground a stable semantic target in the current observation.
+
+        ``target`` remains the cache key used by the planner.  A separate
+        ``observed_target`` lets the structural branch match a label that has
+        drifted (for example, Vendor -> Supplier organisation) without
+        teaching the visual cache a new task-level identity.
+        """
+        pam = self.transducer.transduce(
+            observation.dom,
+            observed_target or target,
+        )
         structural = pam[0] if pam else None
         visual = self.anchors.locate(target, observation.screenshot)
         structural_confidence = structural.structural_confidence if structural else 0.0

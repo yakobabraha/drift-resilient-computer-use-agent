@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
 from .config import AgentConfig
-from .models import Action, ActionType, EpisodeResult, Observation, Rect, StepTrace, Task
+from .models import (
+    Action,
+    ActionType,
+    EpisodeResult,
+    Observation,
+    Rect,
+    StepTrace,
+    Task,
+    TaskStep,
+)
 from .perception import AnchorCache, DOMTransducer, HybridPerception
 from .reasoning import DeliberativeReasoner, OracleVLM
 from .world_model import StructuralMediator, StructuralWorldModel
@@ -28,6 +38,17 @@ class ControlState(str, Enum):
     FAILED = "failed"
 
 
+@dataclass(frozen=True)
+class ActionDecision:
+    """Grounding decision shared by legacy tasks and planned execution."""
+
+    action: Action
+    confidence: float
+    path: str
+    latency_ms: float
+    bounds: Rect | None
+
+
 class HierarchicalHybridAgent:
     def __init__(
         self,
@@ -43,7 +64,11 @@ class HierarchicalHybridAgent:
         self.structural_mediator = structural_mediator or StructuralMediator()
         self.world_model: StructuralWorldModel | None = None
 
-    def _deliberate(self, observation: Observation, step) -> tuple[Action, float]:
+    def _deliberate(
+        self,
+        observation: Observation,
+        step: TaskStep,
+    ) -> tuple[Action, float]:
         action = self.reasoner.reason(observation, step)
         measured = getattr(self.reasoner, "last_latency_ms", None)
         latency = float(measured) if measured is not None else self.config.vlm_latency_ms
@@ -111,6 +136,60 @@ class HierarchicalHybridAgent:
             return Rect(x - 24, y - 16, 48, 32).clamp(width, height)
         return fallback
 
+    def decide_action(
+        self,
+        observation: Observation,
+        step: TaskStep,
+        *,
+        observed_target: str | None = None,
+        force_deliberate: bool = False,
+        recovery: bool = False,
+    ) -> ActionDecision:
+        """Ground one semantic step through the reflex/supervisor hierarchy.
+
+        Planning is intentionally outside this method.  The caller supplies
+        the next semantic step and, when available, the label resolved by the
+        current Semantic Scene Graph.  This keeps the fast executor reusable
+        by both the legacy static task runner and the planning coordinator.
+        """
+        fused = self.perception.resolve(
+            observation,
+            step.target,
+            observed_target=observed_target,
+        )
+        reflex_blocked = self._blocked_by_world_model(fused.bounds)
+        if (
+            not force_deliberate
+            and fused.bounds is not None
+            and fused.confidence >= self.config.confidence_threshold
+            and not reflex_blocked
+        ):
+            action = Action(
+                step.action,
+                step.target,
+                fused.bounds.center,
+                step.value,
+                rationale=fused.reason,
+                observed_target=observed_target,
+            )
+            return ActionDecision(
+                action,
+                fused.confidence,
+                ControlState.FAST_PATH.value,
+                self.config.fast_path_latency_ms,
+                fused.bounds,
+            )
+
+        action, latency = self._deliberate(observation, step)
+        path = ControlState.RECOVER if recovery else ControlState.DELIBERATE
+        return ActionDecision(
+            action,
+            fused.confidence,
+            path.value,
+            latency,
+            fused.bounds,
+        )
+
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:
         observation = environment.reset(task, seed)
         self.world_model = self.structural_mediator.analyze(observation)
@@ -119,26 +198,11 @@ class HierarchicalHybridAgent:
         attempts = 0
         while task_cursor < len(task.steps) and attempts < self.config.max_steps:
             step = task.steps[task_cursor]
-            fused = self.perception.resolve(observation, step.target)
             perturbed = bool(observation.metadata.get("perturbed"))
-            reflex_blocked = self._blocked_by_world_model(fused.bounds)
-            if (
-                fused.bounds is not None
-                and fused.confidence >= self.config.confidence_threshold
-                and not reflex_blocked
-            ):
-                action = Action(
-                    step.action,
-                    step.target,
-                    fused.bounds.center,
-                    step.value,
-                    rationale=fused.reason,
-                )
-                path = ControlState.FAST_PATH.value
-                latency = self.config.fast_path_latency_ms
-            else:
-                action, latency = self._deliberate(observation, step)
-                path = ControlState.DELIBERATE.value
+            decision = self.decide_action(observation, step)
+            action = decision.action
+            path = decision.path
+            latency = decision.latency_ms
 
             success = environment.execute(action)
             attempts += 1
@@ -147,7 +211,7 @@ class HierarchicalHybridAgent:
                     attempts,
                     step.target,
                     action,
-                    fused.confidence,
+                    decision.confidence,
                     path,
                     success,
                     perturbed,
@@ -159,7 +223,7 @@ class HierarchicalHybridAgent:
                     truth = dict(observation.metadata.get("ground_truth", {}))
                     anchor_bounds = truth.get(
                         step.target,
-                        self._anchor_bounds(observation, action, fused.bounds),
+                        self._anchor_bounds(observation, action, decision.bounds),
                     )
                     if anchor_bounds is not None:
                         self.perception.reanchor(step.target, observation, anchor_bounds)
@@ -186,7 +250,7 @@ class HierarchicalHybridAgent:
                     truth = dict(observation.metadata.get("ground_truth", {}))
                     anchor_bounds = truth.get(
                         step.target,
-                        self._anchor_bounds(observation, recovery, fused.bounds),
+                        self._anchor_bounds(observation, recovery, decision.bounds),
                     )
                     if anchor_bounds is not None:
                         self.perception.reanchor(step.target, observation, anchor_bounds)
