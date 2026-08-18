@@ -25,6 +25,9 @@ class PlanExecutionTrace:
     action_succeeded: bool
     postconditions_satisfied: bool
     accepted: bool
+    anchor_invalidated: bool
+    anchor_updated: bool
+    anchor_version: int | None
     perturbed: bool
     latency_ms: float
 
@@ -144,21 +147,33 @@ class ExecutionCoordinator:
                 next_world.scene_graph
             )
             accepted = action_succeeded and postconditions_satisfied
+            anchor_invalidated = False
+            anchor_updated = False
+            anchor_version: int | None = None
 
             if accepted:
-                # Learn under the stable planner identity, while cropping the
-                # control resolved in the pre-action graph.
-                if resolved:
-                    self.controller.perception.reanchor(
-                        step.target.semantic_name,
-                        observation,
-                        resolved[0].bounds,
-                    )
+                # Supervisor evidence takes precedence and works even when the
+                # planner query could not resolve the target before acting.
+                learned = self.controller.learn_verified_action(
+                    step.target.semantic_name,
+                    observation,
+                    decision.action,
+                    resolved[0].bounds if resolved else decision.bounds,
+                    source=decision.path,
+                )
+                if learned is not None:
+                    anchor_updated = True
+                    anchor_version = learned.version
                 recovery_step_id = None
             elif preconditions_satisfied:
                 # A low-level API may report success even though the semantic
                 # effect did not occur.  Force the supervisor on the next
                 # attempt instead of repeating the same reflex indefinitely.
+                if decision.path == "fast_path":
+                    anchor_invalidated = self.controller.perception.anchors.invalidate(
+                        step.target.semantic_name,
+                        "postcondition-not-observed",
+                    )
                 recovery_step_id = step.step_id
 
             traces.append(
@@ -174,6 +189,9 @@ class ExecutionCoordinator:
                     action_succeeded=action_succeeded,
                     postconditions_satisfied=postconditions_satisfied,
                     accepted=accepted,
+                    anchor_invalidated=anchor_invalidated,
+                    anchor_updated=anchor_updated,
+                    anchor_version=anchor_version,
                     perturbed=bool(observation.metadata.get("perturbed")),
                     latency_ms=decision.latency_ms,
                 )

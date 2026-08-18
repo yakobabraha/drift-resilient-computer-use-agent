@@ -71,6 +71,12 @@ def test_vlm_selects_dom_node_and_preserves_exact_task_value() -> None:
     assert action.observed_target == "Supplier organisation"
     assert action.point == (50, 40)
     assert action.text == "ACME GmbH"
+    assert action.grounding_repair is not None
+    assert action.grounding_repair.semantic_target == "Vendor"
+    assert action.grounding_repair.bounds == Rect(20, 30, 60, 20)
+    assert action.grounding_repair.confidence == 0.94
+    assert action.grounding_repair.source == "vlm-supervisor"
+    assert action.grounding_repair.selected_node_id == "supplier-field"
     assert reasoner.calls == 1
     assert reasoner.input_tokens == 123
     assert reasoner.output_tokens == 17
@@ -103,6 +109,33 @@ def test_vlm_can_dismiss_blocking_ui_without_advancing_task() -> None:
     assert action.target_id == "Dismiss popup"
     assert action.point == (97, 15)
     assert action.text is None
+    assert action.grounding_repair is None
+
+
+def test_raw_visual_grounding_preserves_supervisor_bounding_box() -> None:
+    decision = VisionDecision(
+        action="click",
+        x=52,
+        y=44,
+        bbox_x=30,
+        bbox_y=35,
+        bbox_width=48,
+        bbox_height=20,
+        observed_name="Save changes",
+        advances_task=True,
+        confidence=0.88,
+        rationale="Visual target without a structural node",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        _observation(), TaskStep("Save", ActionType.CLICK)
+    )
+
+    assert action.point == (52, 44)
+    assert action.grounding_repair is not None
+    assert action.grounding_repair.bounds == Rect(30, 35, 48, 20)
+    assert action.grounding_repair.selected_node_id is None
 
 
 def test_invalid_visual_coordinate_becomes_fail_action() -> None:

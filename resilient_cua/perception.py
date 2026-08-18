@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import json
+import os
 import re
+import tempfile
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -103,26 +108,161 @@ class DOMTransducer:
 
 
 class AnchorCache:
-    """Fast visual memory using zero-normalised template matching."""
+    """Versioned visual memory using zero-normalised template matching."""
+
+    FORMAT_VERSION = 1
 
     def __init__(self, config: AgentConfig):
         self.config = config
         self._anchors: dict[str, Anchor] = {}
+        self._versions: dict[str, int] = {}
+        self._invalidation_reasons: dict[str, str] = {}
 
     def __contains__(self, semantic_id: str) -> bool:
         return semantic_id in self._anchors
 
-    def learn(self, semantic_id: str, screenshot: np.ndarray, bounds: Rect) -> None:
+    def get(self, semantic_id: str) -> Anchor | None:
+        return self._anchors.get(semantic_id)
+
+    @property
+    def invalidations(self) -> dict[str, str]:
+        return dict(self._invalidation_reasons)
+
+    def learn(
+        self,
+        semantic_id: str,
+        screenshot: np.ndarray,
+        bounds: Rect,
+        *,
+        confidence: float = 1.0,
+        source: str = "verified-action",
+    ) -> Anchor | None:
         crop = self._crop(screenshot, bounds, self.config.template_padding)
         if crop.size == 0 or float(crop.std()) < self.config.min_template_variance:
-            return
+            return None
+        version = self._versions.get(semantic_id, 0) + 1
         anchor = self._anchors.get(semantic_id)
         if anchor is None or anchor.template.shape != crop.shape:
-            self._anchors[semantic_id] = Anchor(semantic_id, crop.copy(), bounds)
-            return
-        anchor.template = (0.8 * anchor.template + 0.2 * crop).astype(np.uint8)
-        anchor.last_bounds = bounds
-        anchor.observations += 1
+            anchor = Anchor(
+                semantic_id=semantic_id,
+                template=crop.copy(),
+                last_bounds=bounds,
+                observations=1,
+                version=version,
+                confidence=confidence,
+                source=source,
+                updated_at=time.time(),
+            )
+            self._anchors[semantic_id] = anchor
+        else:
+            anchor.template = (0.8 * anchor.template + 0.2 * crop).astype(np.uint8)
+            anchor.last_bounds = bounds
+            anchor.observations += 1
+            anchor.version = version
+            anchor.confidence = confidence
+            anchor.source = source
+            anchor.updated_at = time.time()
+        self._versions[semantic_id] = version
+        self._invalidation_reasons.pop(semantic_id, None)
+        return anchor
+
+    def invalidate(self, semantic_id: str, reason: str) -> bool:
+        anchor = self._anchors.pop(semantic_id, None)
+        if anchor is None:
+            return False
+        self._versions[semantic_id] = max(
+            self._versions.get(semantic_id, 0),
+            anchor.version,
+        )
+        self._invalidation_reasons[semantic_id] = reason
+        return True
+
+    def save(self, path: str | Path) -> Path:
+        """Atomically persist templates and non-pickle metadata to an NPZ."""
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        entries = []
+        arrays: dict[str, np.ndarray] = {}
+        for index, (semantic_id, anchor) in enumerate(sorted(self._anchors.items())):
+            key = f"template_{index}"
+            arrays[key] = anchor.template
+            entries.append(
+                {
+                    "semantic_id": semantic_id,
+                    "template_key": key,
+                    "last_bounds": [
+                        anchor.last_bounds.x,
+                        anchor.last_bounds.y,
+                        anchor.last_bounds.width,
+                        anchor.last_bounds.height,
+                    ],
+                    "observations": anchor.observations,
+                    "version": anchor.version,
+                    "confidence": anchor.confidence,
+                    "source": anchor.source,
+                    "updated_at": anchor.updated_at,
+                }
+            )
+        manifest = {
+            "format_version": self.FORMAT_VERSION,
+            "anchors": entries,
+            "versions": self._versions,
+            "invalidations": self._invalidation_reasons,
+        }
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w+b",
+                prefix=f".{destination.name}.",
+                suffix=".tmp",
+                dir=destination.parent,
+                delete=False,
+            ) as stream:
+                temporary_path = Path(stream.name)
+                np.savez_compressed(
+                    stream,
+                    manifest=np.asarray(json.dumps(manifest)),
+                    **arrays,
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, destination)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+        return destination
+
+    @classmethod
+    def load(cls, config: AgentConfig, path: str | Path) -> "AnchorCache":
+        source = Path(path)
+        cache = cls(config)
+        with np.load(source, allow_pickle=False) as payload:
+            manifest = json.loads(str(payload["manifest"].item()))
+            if manifest.get("format_version") != cls.FORMAT_VERSION:
+                raise ValueError("unsupported anchor-cache format version")
+            for entry in manifest.get("anchors", []):
+                bounds = Rect(*(int(value) for value in entry["last_bounds"]))
+                semantic_id = str(entry["semantic_id"])
+                anchor = Anchor(
+                    semantic_id=semantic_id,
+                    template=np.asarray(payload[entry["template_key"]]).copy(),
+                    last_bounds=bounds,
+                    observations=int(entry["observations"]),
+                    version=int(entry["version"]),
+                    confidence=float(entry["confidence"]),
+                    source=str(entry["source"]),
+                    updated_at=float(entry["updated_at"]),
+                )
+                cache._anchors[semantic_id] = anchor
+            cache._versions = {
+                str(key): int(value)
+                for key, value in manifest.get("versions", {}).items()
+            }
+            cache._invalidation_reasons = {
+                str(key): str(value)
+                for key, value in manifest.get("invalidations", {}).items()
+            }
+        return cache
 
     def locate(self, semantic_id: str, screenshot: np.ndarray) -> AnchorMatch:
         anchor = self._anchors.get(semantic_id)
@@ -231,7 +371,10 @@ class HybridPerception:
             bounds = visual.bounds if visual_confidence >= structural_confidence else structural.bounds
             reason = "visual-structural-fusion"
         elif visual.bounds:
-            confidence = self.config.visual_weight * visual_confidence
+            # A verified cached anchor is the complete System-1 signal, not a
+            # partially weighted multimodal vote.  It must be able to cross τ
+            # even when DOM/UIA is absent.
+            confidence = visual_confidence
             bounds = visual.bounds
             reason = "visual-only"
         elif structural:
@@ -255,5 +398,19 @@ class HybridPerception:
             conflicts=structural.conflicts if structural is not None else (),
         )
 
-    def reanchor(self, target: str, observation: Observation, bounds: Rect) -> None:
-        self.anchors.learn(target, observation.screenshot, bounds)
+    def reanchor(
+        self,
+        target: str,
+        observation: Observation,
+        bounds: Rect,
+        *,
+        confidence: float = 1.0,
+        source: str = "verified-action",
+    ) -> Anchor | None:
+        return self.anchors.learn(
+            target,
+            observation.screenshot,
+            bounds,
+            confidence=confidence,
+            source=source,
+        )

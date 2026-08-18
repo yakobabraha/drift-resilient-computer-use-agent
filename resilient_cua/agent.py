@@ -8,6 +8,7 @@ from .config import AgentConfig
 from .models import (
     Action,
     ActionType,
+    Anchor,
     EpisodeResult,
     Observation,
     Rect,
@@ -193,6 +194,36 @@ class HierarchicalHybridAgent:
             fused.bounds,
         )
 
+    def learn_verified_action(
+        self,
+        semantic_target: str,
+        observation: Observation,
+        action: Action,
+        fallback_bounds: Rect | None = None,
+        *,
+        source: str = "verified-action",
+    ) -> Anchor | None:
+        """Commit grounding only after the action's effect was verified."""
+        if action.target_id != semantic_target:
+            return None
+        repair = action.grounding_repair
+        if repair is not None and repair.semantic_target == semantic_target:
+            bounds = repair.bounds
+            confidence = repair.confidence
+            source = repair.source
+        else:
+            bounds = self._anchor_bounds(observation, action, fallback_bounds)
+            confidence = 1.0
+        if bounds is None:
+            return None
+        return self.perception.reanchor(
+            semantic_target,
+            observation,
+            bounds,
+            confidence=confidence,
+            source=source,
+        )
+
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:
         observation = environment.reset(task, seed)
         self.world_model = self.structural_mediator.analyze(observation)
@@ -224,16 +255,21 @@ class HierarchicalHybridAgent:
             if success:
                 if action.target_id == step.target:
                     truth = dict(observation.metadata.get("ground_truth", {}))
-                    anchor_bounds = truth.get(
+                    self.learn_verified_action(
                         step.target,
-                        self._anchor_bounds(observation, action, decision.bounds),
+                        observation,
+                        action,
+                        truth.get(step.target, decision.bounds),
+                        source=path,
                     )
-                    if anchor_bounds is not None:
-                        self.perception.reanchor(step.target, observation, anchor_bounds)
                     task_cursor += 1
             elif path == ControlState.FAST_PATH.value:
                 # A false-positive fast action immediately invalidates its
                 # effective confidence and delegates recovery to the reasoner.
+                self.perception.anchors.invalidate(
+                    step.target,
+                    "fast-action-failed",
+                )
                 recovery, recovery_latency = self._deliberate(observation, step)
                 recovery_success = environment.execute(recovery)
                 attempts += 1
@@ -251,12 +287,13 @@ class HierarchicalHybridAgent:
                 )
                 if recovery_success and recovery.target_id == step.target:
                     truth = dict(observation.metadata.get("ground_truth", {}))
-                    anchor_bounds = truth.get(
+                    self.learn_verified_action(
                         step.target,
-                        self._anchor_bounds(observation, recovery, decision.bounds),
+                        observation,
+                        recovery,
+                        truth.get(step.target, decision.bounds),
+                        source=ControlState.RECOVER.value,
                     )
-                    if anchor_bounds is not None:
-                        self.perception.reanchor(step.target, observation, anchor_bounds)
                     task_cursor += 1
             observation = environment.observe()
             self.world_model = self.structural_mediator.analyze(observation)

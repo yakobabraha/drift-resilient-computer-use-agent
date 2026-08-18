@@ -188,6 +188,31 @@ package. Without it, screenshot geometry and DOM/UIA still run in parallel;
 OCR-specific experiments should install Tesseract and confirm that
 `TesseractOCRSensor.available` is true.
 
+### VLM-to-anchor self-healing
+
+The supervisor-to-reflex repair contract is now explicit. An advancing VLM
+decision carries a `GroundingRepair` containing the stable semantic target,
+observed label, selected bounds, confidence, source, and optional node ID. A
+selected DOM/UIA node supplies exact bounds; coordinate-only decisions include
+a model-selected bounding box, with a small local crop as the final fallback.
+
+Repairs are transactional: the coordinator executes the action, observes the
+new UI, and commits the new template only when the `PlanStep` postconditions
+are true. This works even if the target had no entity in the pre-action Scene
+Graph, provided its effect is independently observable. A reported action
+success without the expected state transition does not update visual memory.
+
+If a cached fast action fails or its postcondition is absent, that anchor is
+invalidated before supervisory recovery. A verified supervisor repair then
+creates the next anchor version under the original semantic identity. Visual-
+only cache confidence can cross the safety threshold on its own, so later
+episodes do not require DOM/UIA or another VLM call.
+
+`AnchorCache.save(path)` and `AnchorCache.load(config, path)` persist templates,
+bounds, confidence, provenance, observation count, versions, and outstanding
+invalidation reasons in a compressed non-pickle archive. Persistence is explicit so tests
+and experiments can choose clean cold-cache or restored warm-cache conditions.
+
 ### Structural world model
 
 The controlled Playwright path now implements the paper's next two pattern

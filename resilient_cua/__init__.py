@@ -17,7 +17,7 @@ from .config import AgentConfig
 from .execution import ExecutionCoordinator, PlanExecutionResult, PlanExecutionTrace
 from .hierarchy import HierarchyNodeKind, UIHierarchy, VisualHierarchySynthesizer
 from .invoice_planner import InvoicePlanner
-from .models import Action, ActionType, Rect, Task
+from .models import Action, ActionType, GroundingRepair, Rect, Task
 from .planning import Condition, ConditionKind, EntityQuery, Goal, Plan, PlanStep, Planner
 from .reasoning import OpenAIVisionReasoner
 from .scene_graph import SemanticSceneGraph, SemanticSceneGraphBuilder
@@ -41,6 +41,7 @@ __all__ = [
     "EntityQuery",
     "ExecutionCoordinator",
     "Goal",
+    "GroundingRepair",
     "Plan",
     "PlanExecutionResult",
     "PlanExecutionTrace",

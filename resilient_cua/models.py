@@ -35,6 +35,26 @@ class ActionType(str, Enum):
 
 
 @dataclass(frozen=True)
+class GroundingRepair:
+    """Supervisor evidence that can repair a stable visual anchor."""
+
+    semantic_target: str
+    observed_target: str | None
+    bounds: Rect
+    confidence: float
+    source: str
+    selected_node_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.semantic_target.strip():
+            raise ValueError("repair semantic_target must not be empty")
+        if not 0.0 <= self.confidence <= 1.0:
+            raise ValueError("repair confidence must be in [0, 1]")
+        if self.bounds.width <= 0 or self.bounds.height <= 0:
+            raise ValueError("repair bounds must have positive area")
+
+
+@dataclass(frozen=True)
 class Action:
     kind: ActionType
     target_id: str | None = None
@@ -44,6 +64,7 @@ class Action:
     # The task-level target can stay stable even when UI drift renames the
     # actual control (for example, Vendor -> Supplier organisation).
     observed_target: str | None = None
+    grounding_repair: GroundingRepair | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +146,10 @@ class Anchor:
     template: np.ndarray
     last_bounds: Rect
     observations: int = 1
+    version: int = 1
+    confidence: float = 1.0
+    source: str = "verified-action"
+    updated_at: float = 0.0
 
 
 @dataclass(frozen=True)

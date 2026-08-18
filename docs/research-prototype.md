@@ -11,7 +11,8 @@ The implementation extends the structured-perception patterns in Gidey et al.
   behind a normalized uncertainty-aware affordance boundary.
 - `DOMTransducer` ranks those normalized affordances for a semantic target.
 - `AnchorCache` learns visual templates after successful deliberate actions and
-  relocates them cheaply on later workflow runs.
+  relocates them cheaply on later workflow runs; failed reflexes invalidate
+  stale entries and verified supervisor repairs create a new version.
 - `HybridPerception` fuses structural and visual confidence.
 - `HierarchicalHybridAgent` uses the fast path above threshold τ, falls back to
   a deliberative VLM adapter below τ, and re-anchors after recovery.
@@ -142,6 +143,35 @@ instance. `HybridPerception` uses it for target grounding and
 Graph. This prevents the Reflex and Structural loops from reasoning over
 different interpretations of one frame.
 
+## VLM-to-anchor self-healing
+
+`GroundingRepair` is the explicit hand-off contract from System 2 to System 1.
+For an advancing action, `OpenAIVisionReasoner` records the stable target,
+observed target, VLM confidence, source, and target bounds. Selecting a supplied
+DOM/UIA node yields exact local bounds. A raw visual selection carries an
+explicit bounding box; if one is unavailable, the adapter resolves the
+smallest local element at the click point or creates a bounded local crop.
+
+The repair is not trusted merely because the VLM returned it. The execution
+coordinator first performs the action, rebuilds the world model, and evaluates
+the step's postconditions. Only a verified state transition commits the crop
+to the anchor cache. Because the grounding evidence is attached to the action,
+this commit no longer depends on the original `EntityQuery` resolving before
+execution.
+
+Conversely, a fast cached action that fails or does not produce its declared
+postcondition invalidates the stale entry before the next supervisory attempt.
+The repaired entry retains a monotonically increasing per-target version and
+records confidence, provenance, observation count, and update time. Execution
+traces expose whether an attempt invalidated or updated an anchor and the
+resulting version.
+
+A high-confidence visual-only cache match is treated as the complete System-1
+signal and can cross threshold tau without structural support. Structural-only
+grounding remains conservatively weighted. Explicit NPZ save/load methods use
+`allow_pickle=False` and preserve templates, metadata, version ledgers, and
+outstanding invalidation reasons, enabling controlled cold-cache and warm-cache studies.
+
 ## Visual hierarchy and semantic scene graph
 
 The structural mediation layer now implements the third and fourth pattern
@@ -213,10 +243,11 @@ from being executed against stale state. The resulting trace records plan
 revision, precondition status, controller path, raw action outcome,
 postcondition status, and latency for every attempt.
 
-The cache persists across episodes because the target scenario is a repeated
-enterprise workflow. Episode zero bootstraps anchors through the VLM; later
-episodes amortize that cost. Use fixed seeds and report the drift distribution,
-threshold τ, warm-up count, and confidence weights with every result.
+The in-memory cache persists across episodes when the same agent instance is
+reused, and can now be explicitly saved and restored across processes. Episode
+zero bootstraps anchors through the VLM; later episodes amortize that cost. Use
+fixed seeds and report the drift distribution, threshold tau, warm-up count,
+cache provenance, and confidence weights with every result.
 
 The included deterministic `OracleVLM` is an experimental control, not a model
 of real-world VLM accuracy. Replace it before drawing empirical conclusions
