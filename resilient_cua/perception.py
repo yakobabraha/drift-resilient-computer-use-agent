@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from .config import AgentConfig
+from .affordance_integration import HybridAffordanceIntegrator, IntegratedAffordance
 from .models import Affordance, Anchor, AnchorMatch, DOMNode, FusedTarget, Observation, Rect
 
 
@@ -14,7 +15,12 @@ def _normalise(text: str) -> str:
 
 
 class DOMTransducer:
-    """Distils raw structural nodes into a task-relevant Page Affordance Model."""
+    """Rank normalized affordances for one semantic target.
+
+    ``transduce`` remains as a compatibility adapter for older tests and the
+    simulator.  Runtime grounding uses ``transduce_affordances`` so confidence
+    and conflicts from Hybrid Affordance Integration are preserved.
+    """
 
     INTERACTIVE_ROLES = {
         "button",
@@ -27,16 +33,25 @@ class DOMTransducer:
         "textbox",
     }
 
-    def transduce(self, nodes: tuple[DOMNode, ...], target: str) -> tuple[Affordance, ...]:
+    @staticmethod
+    def _semantic_confidence(target: str, name: str, source_id: str) -> float:
         target_tokens = set(_normalise(target).split())
+        name_tokens = set(_normalise(name).split())
+        overlap = len(target_tokens & name_tokens) / max(
+            1,
+            len(target_tokens | name_tokens),
+        )
+        exact = float(
+            _normalise(target) in {_normalise(name), _normalise(source_id)}
+        )
+        return min(1.0, 0.25 + 0.5 * exact + 0.25 * overlap)
+
+    def transduce(self, nodes: tuple[DOMNode, ...], target: str) -> tuple[Affordance, ...]:
         affordances: list[Affordance] = []
         for node in nodes:
             if not node.visible or node.role not in self.INTERACTIVE_ROLES:
                 continue
-            name_tokens = set(_normalise(node.name).split())
-            overlap = len(target_tokens & name_tokens) / max(1, len(target_tokens | name_tokens))
-            exact = float(_normalise(target) in {_normalise(node.name), _normalise(node.node_id)})
-            confidence = min(1.0, 0.25 + 0.5 * exact + 0.25 * overlap)
+            confidence = self._semantic_confidence(target, node.name, node.node_id)
             affordances.append(
                 Affordance(
                     semantic_id=_normalise(node.name) or node.node_id,
@@ -49,6 +64,42 @@ class DOMTransducer:
                 )
             )
         return tuple(sorted(affordances, key=lambda item: item.structural_confidence, reverse=True))
+
+    def transduce_affordances(
+        self,
+        affordances: tuple[IntegratedAffordance, ...],
+        target: str,
+    ) -> tuple[Affordance, ...]:
+        ranked: list[Affordance] = []
+        for item in affordances:
+            if item.role not in self.INTERACTIVE_ROLES or not item.enabled:
+                continue
+            semantic = self._semantic_confidence(
+                target,
+                item.name,
+                item.affordance_id,
+            )
+            ranked.append(
+                Affordance(
+                    semantic_id=_normalise(item.name) or item.affordance_id,
+                    role=item.role,
+                    name=item.name,
+                    bounds=item.bounds,
+                    enabled=item.enabled,
+                    source_id=item.affordance_id,
+                    structural_confidence=semantic * item.confidence,
+                    perception_sources=item.sources,
+                    uncertain=item.uncertain,
+                    conflicts=item.conflicts,
+                )
+            )
+        return tuple(
+            sorted(
+                ranked,
+                key=lambda item: item.structural_confidence,
+                reverse=True,
+            )
+        )
 
 
 class AnchorCache:
@@ -141,6 +192,9 @@ class HybridPerception:
     transducer: DOMTransducer
     anchors: AnchorCache
     config: AgentConfig
+    integrator: HybridAffordanceIntegrator = field(
+        default_factory=HybridAffordanceIntegrator
+    )
 
     def resolve(
         self,
@@ -156,8 +210,9 @@ class HybridPerception:
         drifted (for example, Vendor -> Supplier organisation) without
         teaching the visual cache a new task-level identity.
         """
-        pam = self.transducer.transduce(
-            observation.dom,
+        integration = self.integrator.integrate(observation)
+        pam = self.transducer.transduce_affordances(
+            integration.affordances,
             observed_target or target,
         )
         structural = pam[0] if pam else None
@@ -193,6 +248,11 @@ class HybridPerception:
             structural_confidence=structural_confidence,
             visual_confidence=visual_confidence,
             reason=reason,
+            perception_sources=(
+                structural.perception_sources if structural is not None else ()
+            ),
+            uncertain=structural.uncertain if structural is not None else False,
+            conflicts=structural.conflicts if structural is not None else (),
         )
 
     def reanchor(self, target: str, observation: Observation, bounds: Rect) -> None:

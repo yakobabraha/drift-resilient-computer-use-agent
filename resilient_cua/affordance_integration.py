@@ -1,0 +1,652 @@
+"""Hybrid Affordance Integration pattern from the reference architecture.
+
+Independent sensors produce flat percepts.  The integrator aligns them in a
+shared coordinate system, resolves semantic conflicts, and emits a normalized,
+uncertainty-aware affordance interface for both reflex and structural loops.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import math
+import shutil
+import subprocess
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Mapping, Protocol, Sequence
+
+import numpy as np
+from PIL import Image
+
+from .models import DOMNode, Observation, Rect
+
+
+def _normalise(text: str) -> str:
+    return " ".join("".join(character if character.isalnum() else " " for character in text.casefold()).split())
+
+
+def _area(rect: Rect) -> int:
+    return max(0, rect.width) * max(0, rect.height)
+
+
+def _intersection(first: Rect, second: Rect) -> int:
+    left = max(first.x, second.x)
+    top = max(first.y, second.y)
+    right = min(first.x + first.width, second.x + second.width)
+    bottom = min(first.y + first.height, second.y + second.height)
+    return max(0, right - left) * max(0, bottom - top)
+
+
+def _geometric_score(first: Rect, second: Rect) -> float:
+    overlap = _intersection(first, second)
+    if overlap == 0:
+        return 0.0
+    first_area = max(1, _area(first))
+    second_area = max(1, _area(second))
+    union = first_area + second_area - overlap
+    iou = overlap / max(1, union)
+    containment = overlap / min(first_area, second_area)
+    size_similarity = min(first_area, second_area) / max(first_area, second_area)
+    return max(iou, containment * (0.65 + 0.35 * size_similarity))
+
+
+class PerceptModality(str, Enum):
+    VISUAL = "visual"
+    TEXT = "text"
+    STRUCTURAL = "structural"
+
+
+@dataclass(frozen=True)
+class Percept:
+    percept_id: str
+    modality: PerceptModality
+    bounds: Rect
+    confidence: float
+    source: str
+    role: str = ""
+    text: str = ""
+    enabled: bool = True
+    source_id: str | None = None
+    parent_id: str | None = None
+    attributes: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.percept_id:
+            raise ValueError("percept_id must not be empty")
+        if not 0.0 <= self.confidence <= 1.0:
+            raise ValueError("percept confidence must be in [0, 1]")
+        object.__setattr__(self, "attributes", dict(self.attributes))
+
+
+class PerceptionSensor(Protocol):
+    name: str
+    modality: PerceptModality
+
+    def detect(self, observation: Observation) -> tuple[Percept, ...]: ...
+
+
+class SensorUnavailable(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class SensorFailure:
+    sensor: str
+    error: str
+
+
+@dataclass(frozen=True)
+class IntegratedAffordance:
+    affordance_id: str
+    role: str
+    name: str
+    bounds: Rect
+    enabled: bool
+    confidence: float
+    sources: tuple[str, ...]
+    source_ids: tuple[str, ...]
+    uncertain: bool
+    conflicts: tuple[str, ...]
+    parent_id: str | None = None
+    attributes: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "attributes", dict(self.attributes))
+
+    def to_dom_node(self) -> DOMNode:
+        attributes = dict(self.attributes)
+        attributes.update(
+            {
+                "perception-confidence": f"{self.confidence:.6f}",
+                "perception-sources": ",".join(self.sources),
+                "perception-uncertain": str(self.uncertain).lower(),
+                "perception-conflicts": ",".join(self.conflicts),
+            }
+        )
+        tag = attributes.pop("perception-tag", self.role or "region")
+        return DOMNode(
+            node_id=self.affordance_id,
+            tag=tag,
+            role=self.role or "generic",
+            name=self.name,
+            bounds=self.bounds,
+            visible=True,
+            enabled=self.enabled,
+            attributes=attributes,
+            parent_id=self.parent_id,
+        )
+
+
+@dataclass(frozen=True)
+class AffordanceIntegrationResult:
+    affordances: tuple[IntegratedAffordance, ...]
+    percepts: tuple[Percept, ...]
+    failures: tuple[SensorFailure, ...] = ()
+
+    @property
+    def nodes(self) -> tuple[DOMNode, ...]:
+        return tuple(affordance.to_dom_node() for affordance in self.affordances)
+
+
+class StructuralPerceptionSensor:
+    """Adapter for DOM or UIA observations; optional, not authoritative."""
+
+    name = "dom-uia"
+    modality = PerceptModality.STRUCTURAL
+
+    def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        return tuple(
+            Percept(
+                percept_id=f"structural:{node.node_id}",
+                modality=self.modality,
+                bounds=node.bounds,
+                confidence=0.98 if node.enabled else 0.9,
+                source=self.name,
+                role=node.role,
+                text=node.name,
+                enabled=node.enabled,
+                source_id=node.node_id,
+                parent_id=node.parent_id,
+                attributes={
+                    **dict(node.attributes),
+                    "perception-tag": node.tag,
+                },
+            )
+            for node in observation.dom
+            if node.visible and node.bounds.width > 0 and node.bounds.height > 0
+        )
+
+
+class EdgeBasedUIObjectDetector:
+    """Dependency-free pixel detector for rectangular GUI object boundaries.
+
+    This is deliberately a replaceable local sensor rather than a claim of
+    model-level UI understanding.  It detects closed edge components from the
+    screenshot only, producing geometry that must be verified by another
+    modality before an unmatched object becomes an actionable affordance.
+    """
+
+    name = "edge-ui-detector"
+    modality = PerceptModality.VISUAL
+
+    def __init__(
+        self,
+        *,
+        max_dimension: int = 640,
+        min_width: int = 14,
+        min_height: int = 10,
+        min_gradient: float = 18.0,
+        max_components: int = 256,
+    ) -> None:
+        self.max_dimension = max_dimension
+        self.min_width = min_width
+        self.min_height = min_height
+        self.min_gradient = min_gradient
+        self.max_components = max_components
+
+    @staticmethod
+    def _components(mask: np.ndarray) -> list[tuple[int, int, int, int, int]]:
+        height, width = mask.shape
+        visited = np.zeros_like(mask, dtype=bool)
+        components: list[tuple[int, int, int, int, int]] = []
+        for start_y, start_x in np.argwhere(mask):
+            if visited[start_y, start_x]:
+                continue
+            pending = deque([(int(start_y), int(start_x))])
+            visited[start_y, start_x] = True
+            left = right = int(start_x)
+            top = bottom = int(start_y)
+            count = 0
+            while pending:
+                y, x = pending.popleft()
+                count += 1
+                left, right = min(left, x), max(right, x)
+                top, bottom = min(top, y), max(bottom, y)
+                for next_y in range(max(0, y - 1), min(height, y + 2)):
+                    for next_x in range(max(0, x - 1), min(width, x + 2)):
+                        if mask[next_y, next_x] and not visited[next_y, next_x]:
+                            visited[next_y, next_x] = True
+                            pending.append((next_y, next_x))
+            components.append((left, top, right + 1, bottom + 1, count))
+        return components
+
+    def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        screenshot = observation.screenshot
+        if screenshot.size == 0:
+            return ()
+        gray = screenshot.astype(np.float32)
+        if gray.ndim == 3:
+            gray = gray.mean(axis=2)
+        height, width = gray.shape
+        scale = max(1, math.ceil(max(height, width) / self.max_dimension))
+        reduced = gray[::scale, ::scale]
+
+        horizontal = np.zeros_like(reduced)
+        vertical = np.zeros_like(reduced)
+        horizontal[:, 1:] = np.abs(np.diff(reduced, axis=1))
+        vertical[1:, :] = np.abs(np.diff(reduced, axis=0))
+        gradients = np.maximum(horizontal, vertical)
+        nonzero = gradients[gradients > 0]
+        if nonzero.size == 0:
+            return ()
+        threshold = max(self.min_gradient, float(np.percentile(nonzero, 70)))
+        edge_mask = gradients >= threshold
+
+        candidates: list[tuple[Rect, float]] = []
+        screen_area = max(1, height * width)
+        for left, top, right, bottom, edge_count in self._components(edge_mask):
+            component_width = (right - left) * scale
+            component_height = (bottom - top) * scale
+            if component_width < self.min_width or component_height < self.min_height:
+                continue
+            bounds = Rect(
+                left * scale,
+                top * scale,
+                min(width - left * scale, component_width),
+                min(height - top * scale, component_height),
+            )
+            area = _area(bounds)
+            if area <= 0 or area > screen_area * 0.85:
+                continue
+            perimeter = max(1, 2 * ((right - left) + (bottom - top)))
+            closure = min(1.0, edge_count / perimeter)
+            if closure < 0.28:
+                continue
+            confidence = min(0.92, 0.5 + 0.42 * closure)
+            candidates.append((bounds, confidence))
+
+        # Prefer compact, high-confidence rectangles and suppress near-duplicates.
+        selected: list[tuple[Rect, float]] = []
+        for bounds, confidence in sorted(
+            candidates,
+            key=lambda item: (-item[1], _area(item[0]), item[0].y, item[0].x),
+        ):
+            if any(_geometric_score(bounds, existing) >= 0.92 for existing, _ in selected):
+                continue
+            selected.append((bounds, confidence))
+            if len(selected) >= self.max_components:
+                break
+
+        return tuple(
+            Percept(
+                percept_id=f"visual:{index}",
+                modality=self.modality,
+                bounds=bounds,
+                confidence=confidence,
+                source=self.name,
+                role="control",
+            )
+            for index, (bounds, confidence) in enumerate(
+                sorted(selected, key=lambda item: (item[0].y, item[0].x))
+            )
+        )
+
+
+class TesseractOCRSensor:
+    """Real OCR adapter using Tesseract's word-level TSV output."""
+
+    name = "tesseract-ocr"
+    modality = PerceptModality.TEXT
+
+    def __init__(
+        self,
+        executable: str | None = None,
+        *,
+        page_segmentation: int = 11,
+        timeout_seconds: float = 15.0,
+    ) -> None:
+        self.executable = executable or shutil.which("tesseract")
+        self.page_segmentation = page_segmentation
+        self.timeout_seconds = timeout_seconds
+
+    @property
+    def available(self) -> bool:
+        return bool(self.executable)
+
+    @classmethod
+    def parse_tsv(cls, payload: str) -> tuple[Percept, ...]:
+        percepts: list[Percept] = []
+        for index, row in enumerate(csv.DictReader(io.StringIO(payload), delimiter="\t")):
+            text = (row.get("text") or "").strip()
+            try:
+                confidence = float(row.get("conf", "-1"))
+                left = int(row.get("left", "0"))
+                top = int(row.get("top", "0"))
+                width = int(row.get("width", "0"))
+                height = int(row.get("height", "0"))
+            except (TypeError, ValueError):
+                continue
+            if not text or confidence < 0 or width <= 0 or height <= 0:
+                continue
+            percepts.append(
+                Percept(
+                    percept_id=f"ocr:{index}",
+                    modality=PerceptModality.TEXT,
+                    bounds=Rect(left, top, width, height),
+                    confidence=max(0.0, min(1.0, confidence / 100.0)),
+                    source=cls.name,
+                    role="text",
+                    text=text,
+                )
+            )
+        return tuple(percepts)
+
+    def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        if not self.executable:
+            raise SensorUnavailable(
+                "Tesseract executable was not found; install Tesseract or inject another OCR sensor"
+            )
+        buffer = io.BytesIO()
+        Image.fromarray(observation.screenshot.astype("uint8")).convert("RGB").save(
+            buffer, format="PNG"
+        )
+        completed = subprocess.run(
+            [
+                self.executable,
+                "stdin",
+                "stdout",
+                "--psm",
+                str(self.page_segmentation),
+                "tsv",
+            ],
+            input=buffer.getvalue(),
+            capture_output=True,
+            check=False,
+            timeout=self.timeout_seconds,
+        )
+        if completed.returncode != 0:
+            error = completed.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"Tesseract failed: {error}")
+        return self.parse_tsv(completed.stdout.decode("utf-8", errors="replace"))
+
+
+class HybridAffordanceIntegrator:
+    """Parallel perceptual arbiter with geometric fusion and conflict routing."""
+
+    _GENERIC_ROLES = {"", "generic", "control", "text", "unknown"}
+
+    def __init__(
+        self,
+        sensors: Sequence[PerceptionSensor] | None = None,
+        *,
+        geometric_threshold: float = 0.45,
+        conflict_penalty: float = 0.35,
+        parallel: bool = True,
+    ) -> None:
+        if sensors is None:
+            configured: list[PerceptionSensor] = [
+                StructuralPerceptionSensor(),
+                EdgeBasedUIObjectDetector(),
+            ]
+            ocr = TesseractOCRSensor()
+            if ocr.available:
+                configured.append(ocr)
+            sensors = configured
+        if not sensors:
+            raise ValueError("at least one perception sensor is required")
+        names = [sensor.name for sensor in sensors]
+        if len(names) != len(set(names)):
+            raise ValueError("perception sensor names must be unique")
+        self.sensors = tuple(sensors)
+        self.geometric_threshold = geometric_threshold
+        self.conflict_penalty = conflict_penalty
+        self.parallel = parallel
+        self._cached_observation: Observation | None = None
+        self._cached_result: AffordanceIntegrationResult | None = None
+
+    def _sense(
+        self,
+        observation: Observation,
+    ) -> tuple[tuple[Percept, ...], tuple[SensorFailure, ...]]:
+        detected: dict[str, tuple[Percept, ...]] = {}
+        failures: list[SensorFailure] = []
+
+        def record(sensor: PerceptionSensor, percepts: tuple[Percept, ...]) -> None:
+            for percept in percepts:
+                if percept.modality != sensor.modality:
+                    raise ValueError(
+                        f"sensor {sensor.name!r} emitted {percept.modality.value} percept"
+                    )
+            detected[sensor.name] = tuple(percepts)
+
+        if self.parallel and len(self.sensors) > 1:
+            with ThreadPoolExecutor(max_workers=len(self.sensors)) as executor:
+                futures = {
+                    executor.submit(sensor.detect, observation): sensor
+                    for sensor in self.sensors
+                }
+                for future in as_completed(futures):
+                    sensor = futures[future]
+                    try:
+                        record(sensor, future.result())
+                    except Exception as exc:
+                        failures.append(SensorFailure(sensor.name, str(exc)))
+        else:
+            for sensor in self.sensors:
+                try:
+                    record(sensor, sensor.detect(observation))
+                except Exception as exc:
+                    failures.append(SensorFailure(sensor.name, str(exc)))
+
+        percepts = tuple(
+            percept
+            for sensor_name in sorted(detected)
+            for percept in sorted(
+                detected[sensor_name],
+                key=lambda item: (item.bounds.y, item.bounds.x, item.percept_id),
+            )
+        )
+        return percepts, tuple(sorted(failures, key=lambda item: item.sensor))
+
+    @staticmethod
+    def _best_geometry(
+        candidate: Percept,
+        bases: Sequence[Percept],
+    ) -> tuple[int | None, float]:
+        scored = [
+            (_geometric_score(candidate.bounds, base.bounds), -_area(base.bounds), index)
+            for index, base in enumerate(bases)
+        ]
+        if not scored:
+            return None, 0.0
+        score, _, index = max(scored)
+        return index, score
+
+    @classmethod
+    def _integrate_group(
+        cls,
+        group: Sequence[Percept],
+        affordance_id: str,
+        conflict_penalty: float,
+    ) -> IntegratedAffordance:
+        structural = next(
+            (item for item in group if item.modality == PerceptModality.STRUCTURAL),
+            None,
+        )
+        visual = next(
+            (item for item in group if item.modality == PerceptModality.VISUAL),
+            None,
+        )
+        texts = [item for item in group if item.modality == PerceptModality.TEXT]
+        primary = structural or visual or texts[0]
+        observed_text = " ".join(item.text for item in texts if item.text).strip()
+        name = structural.text if structural and structural.text else observed_text
+        role = (structural.role if structural else (visual.role if visual else "text")) or "generic"
+        if structural is None and visual is not None and texts and _normalise(role) == "control":
+            # A closed UI-object region independently containing OCR text is
+            # the minimum evidence required for a visual-only button proposal.
+            role = "button"
+
+        conflicts: list[str] = []
+        specific_roles = {
+            _normalise(item.role)
+            for item in group
+            if _normalise(item.role) not in cls._GENERIC_ROLES
+        }
+        if len(specific_roles) > 1:
+            conflicts.append("role-disagreement")
+
+        comparable_text_role = _normalise(role) in {
+            "button",
+            "link",
+            "menuitem",
+            "option",
+            "tab",
+            "label",
+        }
+        if structural and structural.text and observed_text and comparable_text_role:
+            expected = _normalise(structural.text)
+            observed = _normalise(observed_text)
+            if expected and observed and expected not in observed and observed not in expected:
+                conflicts.append("text-disagreement")
+
+        confidence = 1.0
+        for percept in group:
+            confidence *= 1.0 - percept.confidence
+        confidence = 1.0 - confidence
+        if conflicts:
+            confidence *= conflict_penalty
+
+        modalities = {item.modality for item in group}
+        multi_verified_visual = {
+            PerceptModality.VISUAL,
+            PerceptModality.TEXT,
+        }.issubset(modalities)
+        uncertain = bool(conflicts) or (
+            PerceptModality.STRUCTURAL not in modalities and not multi_verified_visual
+        )
+        if uncertain and not conflicts:
+            confidence *= 0.6
+
+        attributes = dict(structural.attributes) if structural else {}
+        if observed_text:
+            attributes["observed-text"] = observed_text
+        sources = tuple(sorted({item.source for item in group}))
+        source_ids = tuple(
+            sorted(
+                {
+                    item.source_id or item.percept_id
+                    for item in group
+                }
+            )
+        )
+        return IntegratedAffordance(
+            affordance_id=affordance_id,
+            role=role,
+            name=name,
+            bounds=(structural.bounds if structural else primary.bounds),
+            enabled=all(item.enabled for item in group),
+            confidence=max(0.0, min(1.0, confidence)),
+            sources=sources,
+            source_ids=source_ids,
+            uncertain=uncertain,
+            conflicts=tuple(conflicts),
+            parent_id=structural.parent_id if structural else None,
+            attributes=attributes,
+        )
+
+    def _fuse(self, percepts: tuple[Percept, ...]) -> tuple[IntegratedAffordance, ...]:
+        structural = [
+            item for item in percepts if item.modality == PerceptModality.STRUCTURAL
+        ]
+        visual = [item for item in percepts if item.modality == PerceptModality.VISUAL]
+        text = [item for item in percepts if item.modality == PerceptModality.TEXT]
+        groups: list[list[Percept]] = [[item] for item in structural]
+        used_visual: set[int] = set()
+        used_text: set[int] = set()
+
+        for visual_index, percept in enumerate(visual):
+            group_index, score = self._best_geometry(percept, structural)
+            if group_index is not None and score >= self.geometric_threshold:
+                groups[group_index].append(percept)
+                used_visual.add(visual_index)
+
+        for text_index, percept in enumerate(text):
+            group_index, score = self._best_geometry(percept, structural)
+            if group_index is not None and score >= self.geometric_threshold:
+                groups[group_index].append(percept)
+                used_text.add(text_index)
+
+        # A visual-only object is admitted only when OCR independently verifies
+        # text within the same geometry.  This is the hallucination guard from
+        # the paper's perceptual-arbiter pattern.
+        for visual_index, visual_percept in enumerate(visual):
+            if visual_index in used_visual:
+                continue
+            matches = [
+                (index, candidate)
+                for index, candidate in enumerate(text)
+                if index not in used_text
+                and _geometric_score(candidate.bounds, visual_percept.bounds)
+                >= self.geometric_threshold
+            ]
+            if not matches:
+                continue
+            group = [visual_percept, *(candidate for _, candidate in matches)]
+            groups.append(group)
+            used_text.update(index for index, _ in matches)
+
+        # Unmatched OCR remains available to hierarchy construction as an
+        # uncertain label, but cannot enter the reflex path as a control.
+        groups.extend([[candidate] for index, candidate in enumerate(text) if index not in used_text])
+
+        integrated: list[IntegratedAffordance] = []
+        for index, group in enumerate(groups):
+            structural_item = next(
+                (item for item in group if item.modality == PerceptModality.STRUCTURAL),
+                None,
+            )
+            affordance_id = (
+                structural_item.source_id
+                if structural_item and structural_item.source_id
+                else f"perceptual-affordance-{index}"
+            )
+            integrated.append(
+                self._integrate_group(
+                    group,
+                    affordance_id,
+                    self.conflict_penalty,
+                )
+            )
+        return tuple(
+            sorted(
+                integrated,
+                key=lambda item: (item.bounds.y, item.bounds.x, item.affordance_id),
+            )
+        )
+
+    def integrate(self, observation: Observation) -> AffordanceIntegrationResult:
+        if observation is self._cached_observation and self._cached_result is not None:
+            return self._cached_result
+        percepts, failures = self._sense(observation)
+        result = AffordanceIntegrationResult(
+            affordances=self._fuse(percepts),
+            percepts=percepts,
+            failures=failures,
+        )
+        self._cached_observation = observation
+        self._cached_result = result
+        return result

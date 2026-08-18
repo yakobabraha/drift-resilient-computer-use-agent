@@ -1,5 +1,17 @@
 """Research prototype for resilient computer-use agents."""
 
+from .affordance_integration import (
+    AffordanceIntegrationResult,
+    EdgeBasedUIObjectDetector,
+    HybridAffordanceIntegrator,
+    IntegratedAffordance,
+    Percept,
+    PerceptionSensor,
+    PerceptModality,
+    SensorFailure,
+    StructuralPerceptionSensor,
+    TesseractOCRSensor,
+)
 from .agent import ActionDecision, HierarchicalHybridAgent, PureVLMPolicy
 from .config import AgentConfig
 from .execution import ExecutionCoordinator, PlanExecutionResult, PlanExecutionTrace
@@ -15,10 +27,14 @@ __all__ = [
     "Action",
     "ActionDecision",
     "ActionType",
+    "AffordanceIntegrationResult",
     "AgentConfig",
+    "EdgeBasedUIObjectDetector",
     "HierarchicalHybridAgent",
     "HierarchyNodeKind",
+    "HybridAffordanceIntegrator",
     "InvoicePlanner",
+    "IntegratedAffordance",
     "OpenAIVisionReasoner",
     "Condition",
     "ConditionKind",
@@ -30,13 +46,19 @@ __all__ = [
     "PlanExecutionTrace",
     "PlanStep",
     "Planner",
+    "Percept",
+    "PerceptionSensor",
+    "PerceptModality",
     "PureVLMPolicy",
     "Rect",
     "SemanticSceneGraph",
     "SemanticSceneGraphBuilder",
+    "SensorFailure",
     "StructuralMediator",
+    "StructuralPerceptionSensor",
     "StructuralWorldModel",
     "Task",
+    "TesseractOCRSensor",
     "UIHierarchy",
     "VisualHierarchySynthesizer",
 ]

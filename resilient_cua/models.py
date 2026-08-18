@@ -93,6 +93,9 @@ class Affordance:
     enabled: bool
     source_id: str
     structural_confidence: float
+    perception_sources: tuple[str, ...] = ()
+    uncertain: bool = False
+    conflicts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,9 @@ class FusedTarget:
     structural_confidence: float
     visual_confidence: float
     reason: str
+    perception_sources: tuple[str, ...] = ()
+    uncertain: bool = False
+    conflicts: tuple[str, ...] = ()
 
 
 @dataclass

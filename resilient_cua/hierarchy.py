@@ -202,9 +202,20 @@ class VisualHierarchySynthesizer:
             HierarchyNodeKind.ROW,
         }
 
-    def synthesize(self, observation: Observation) -> UIHierarchy:
+    def synthesize(
+        self,
+        observation: Observation,
+        nodes: tuple[DOMNode, ...] | None = None,
+    ) -> UIHierarchy:
+        """Build a hierarchy from normalized affordances or legacy nodes.
+
+        The structural mediator supplies nodes emitted by Hybrid Affordance
+        Integration.  Direct callers may omit ``nodes`` for compatibility.
+        """
         height, width = observation.screenshot.shape[:2]
-        visible_nodes = tuple(node for node in observation.dom if node.visible)
+        visible_nodes = tuple(
+            node for node in (observation.dom if nodes is None else nodes) if node.visible
+        )
         source_by_id: dict[str, DOMNode] = {}
         for node in visible_nodes:
             if node.node_id in source_by_id:

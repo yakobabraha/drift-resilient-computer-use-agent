@@ -7,8 +7,9 @@ Resilient Computer Use Agents.”
 The implementation extends the structured-perception patterns in Gidey et al.
 (2025), *Affordance Representation and Recognition for Autonomous Agents*:
 
-- `DOMTransducer` converts a noisy DOM/accessibility observation into a compact
-  Page Affordance Model.
+- `HybridAffordanceIntegrator` runs visual, OCR, and optional DOM/UIA sensors
+  behind a normalized uncertainty-aware affordance boundary.
+- `DOMTransducer` ranks those normalized affordances for a semantic target.
 - `AnchorCache` learns visual templates after successful deliberate actions and
   relocates them cheaply on later workflow runs.
 - `HybridPerception` fuses structural and visual confidence.
@@ -110,14 +111,46 @@ Two narrow interfaces isolate real systems:
 
 No policy code needs to change.
 
+## Hybrid affordance integration
+
+The perceptual-arbiter pattern is implemented in
+`affordance_integration.py`. Every sensor emits the same `Percept` contract:
+modality, bounds, confidence, source, optional role/text, enabled state, and
+structural metadata. Sensor calls execute concurrently. A failing OCR or visual
+sensor becomes a `SensorFailure` while healthy streams continue.
+
+The default visual stream is `EdgeBasedUIObjectDetector`. It reads screenshot
+pixels only and identifies closed rectangular edge components. It is a small,
+deterministic baseline whose interface can later be replaced by a learned UI
+detector without changing downstream components. `TesseractOCRSensor` consumes
+real word-level TSV output when the Tesseract executable is installed.
+`StructuralPerceptionSensor` adapts DOM or Windows UIA observations as an
+optional third modality.
+
+Fusion aligns percepts using overlap, containment, and relative size. Combined
+affordances retain all contributing sources and source IDs. Contradictory
+specific roles or contradictory OCR/accessibility text produce named conflict
+flags and a confidence penalty, causing the existing threshold connector to
+route uncertain actions to supervision. A visual rectangle without structural
+evidence is actionable only when an independent OCR percept verifies text in
+the same geometry. OCR without object evidence remains an uncertain,
+non-interactive label.
+
+The integration result is cached only for the exact immutable observation
+instance. `HybridPerception` uses it for target grounding and
+`StructuralMediator` uses the same result to build the hierarchy and Scene
+Graph. This prevents the Reflex and Structural loops from reasoning over
+different interpretations of one frame.
+
 ## Visual hierarchy and semantic scene graph
 
 The structural mediation layer now implements the third and fourth pattern
 boundaries from the reference architecture. Browser observations include both
 interactive controls and compact structural nodes such as forms, field groups,
-labels, dialogs, and status regions. `VisualHierarchySynthesizer` converts this
-flat observation into a parent-child tree. It uses explicit ancestry when the
-environment supplies it and the paper's geometric containment rule otherwise.
+labels, dialogs, and status regions. `VisualHierarchySynthesizer` converts the
+normalized affordance output into a parent-child tree. It uses explicit
+ancestry when a structural sensor supplies it and the paper's geometric
+containment rule otherwise.
 
 `SemanticSceneGraphBuilder` then creates a separate static world model for the
 observation. Its entities preserve role, semantic name, bounds, enabled state,

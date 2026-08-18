@@ -58,10 +58,13 @@ class HierarchicalHybridAgent:
     ):
         self.config = config or AgentConfig()
         self.reasoner = reasoner or OracleVLM()
-        self.perception = HybridPerception(
-            DOMTransducer(), AnchorCache(self.config), self.config
-        )
         self.structural_mediator = structural_mediator or StructuralMediator()
+        self.perception = HybridPerception(
+            DOMTransducer(),
+            AnchorCache(self.config),
+            self.config,
+            self.structural_mediator.affordance_integrator,
+        )
         self.world_model: StructuralWorldModel | None = None
 
     def _deliberate(

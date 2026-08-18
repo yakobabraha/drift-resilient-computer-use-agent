@@ -157,12 +157,43 @@ For an API-free smoke test, retain the earlier structural bootstrap:
 Offline bootstrap uses threshold `0.25` by default and deliberately rejects
 `popup`, `async`, and `label`, because those require deliberate recovery.
 
+### Hybrid Affordance Integration
+
+Perception now has the explicit arbiter boundary described by the paper.
+`HybridAffordanceIntegrator` runs independent sensors in parallel and projects
+their outputs into a shared `Percept` representation. The default configuration
+contains:
+
+- `EdgeBasedUIObjectDetector`, a dependency-free local detector that reads
+  rectangular UI-object geometry from screenshot pixels;
+- `TesseractOCRSensor`, a word-level OCR adapter that is enabled automatically
+  when the `tesseract` executable is installed; and
+- `StructuralPerceptionSensor`, an optional DOM/UIA adapter that contributes
+  roles, enabled state, ancestry, and stable attributes when available.
+
+The arbiter geometrically associates overlapping percepts, combines independent
+confidence, preserves source provenance, and marks role/text disagreements as
+explicit conflicts. A conflict lowers confidence before threshold routing. An
+unmatched visual rectangle is not made actionable; without structural evidence
+it requires independent OCR text inside the same geometry. Sensor failures are
+isolated and recorded rather than terminating the remaining perception streams.
+
+Both `HybridPerception` and `StructuralMediator` consume the same cached
+integration result for an observation. Consequently, the reflex, hierarchy,
+and Scene Graph are built from one normalized affordance interface instead of
+each interpreting raw environment nodes independently.
+
+Tesseract is optional because it is a system executable rather than a Python
+package. Without it, screenshot geometry and DOM/UIA still run in parallel;
+OCR-specific experiments should install Tesseract and confirm that
+`TesseractOCRSensor.available` is true.
+
 ### Structural world model
 
 The controlled Playwright path now implements the paper's next two pattern
 boundaries without merging them into the reflex controller:
 
-- `VisualHierarchySynthesizer` transforms flat observed UI nodes into a tree
+- `VisualHierarchySynthesizer` transforms normalized affordances into a tree
   of screen, region, form, dialog, group, table, row, label, status, and
   control nodes. Explicit browser ancestry is preferred; geometric containment
   is the fallback for future visual-only/PiP observations.
