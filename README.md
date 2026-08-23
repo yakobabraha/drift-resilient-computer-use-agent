@@ -245,6 +245,26 @@ bounds, confidence, provenance, observation count, versions, and outstanding
 invalidation reasons in a compressed non-pickle archive. Persistence is explicit so tests
 and experiments can choose clean cold-cache or restored warm-cache conditions.
 
+### Visual proprioception and action monitoring
+
+`ActionMonitor` separates three independent signals after every planned
+action: whether the environment delivered the command, whether screenshot
+pixels visibly reacted, and whether the rebuilt Scene Graph satisfies the
+declared semantic postcondition. The visual signal compares both a padded
+target crop and the complete screen, so a field edit can be detected locally
+while a status message or navigation can be detected globally.
+
+An advancing action can be re-observed for a bounded number of samples to
+handle rendering or remote-session delay. Progress and visual-anchor learning
+are allowed only when all three signals agree. Failures are classified as
+`command-not-delivered`, `no-visible-ui-response`, or
+`semantic-effect-not-observed`; a rejected fast-path action invalidates its
+anchor with that reason before supervisor recovery.
+
+`PlanExecutionTrace` records the three signals, target/screen change scores,
+monitor observation count, monitor latency, and failure category. The planned
+invoice demo prints this evidence live for every attempt.
+
 ### Structural world model
 
 The controlled Playwright path now implements the paper's next two pattern

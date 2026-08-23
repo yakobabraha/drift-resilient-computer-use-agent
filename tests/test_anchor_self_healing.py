@@ -90,6 +90,10 @@ class PixelOnlySaveEnvironment:
         _paint_target(image, SAVE_BOUNDS)
         if self.distractor is not None:
             _paint_target(image, self.distractor)
+        # The application exposes a visible status response as well as the
+        # semantic graph property. This lets ActionMonitor independently
+        # verify visual proprioception before accepting the saved state.
+        image[90:110, 10:110] = 45 if self.saved else 210
         return image
 
     def _observation(self) -> Observation:
@@ -171,6 +175,37 @@ def _coordinator(supervisor: RepairingSupervisor):
     return ExecutionCoordinator(SavePlanner(), controller)
 
 
+class DelayedPixelOnlySaveEnvironment(PixelOnlySaveEnvironment):
+    def __init__(self) -> None:
+        super().__init__()
+        self.pending_observations = 0
+
+    def reset(self, task: Task, seed: int = 0) -> Observation:
+        self.pending_observations = 0
+        return super().reset(task, seed)
+
+    def observe(self) -> Observation:
+        if self.pending_observations > 0:
+            self.pending_observations -= 1
+            if self.pending_observations == 0:
+                self.saved = True
+        return self._observation()
+
+    def execute(self, action: Action) -> bool:
+        self.step_index += 1
+        if action.kind != ActionType.CLICK or action.point is None:
+            return False
+        x, y = action.point
+        if (
+            SAVE_BOUNDS.x <= x < SAVE_BOUNDS.x + SAVE_BOUNDS.width
+            and SAVE_BOUNDS.y <= y < SAVE_BOUNDS.y + SAVE_BOUNDS.height
+            and action.target_id == "Save"
+        ):
+            self.pending_observations = 2
+            return True
+        return False
+
+
 def test_verified_vlm_bounds_heal_unresolved_target_for_next_episode() -> None:
     supervisor = RepairingSupervisor()
     coordinator = _coordinator(supervisor)
@@ -224,6 +259,22 @@ def test_false_cached_reflex_is_invalidated_then_repaired() -> None:
     assert repaired.last_bounds == SAVE_BOUNDS
     assert repaired.version == 2
     assert repaired.source == "test-vlm-supervisor"
+
+
+def test_action_monitor_reobserves_until_delayed_visual_and_semantic_effect() -> None:
+    supervisor = RepairingSupervisor()
+    result = _coordinator(supervisor).run(
+        DelayedPixelOnlySaveEnvironment(),
+        SAVE_GOAL,
+    )
+
+    assert result.success
+    trace = result.traces[0]
+    assert trace.command_delivered
+    assert trace.visual_response_observed
+    assert trace.semantic_effect_observed
+    assert trace.monitor_observations == 2
+    assert trace.accepted
 
 
 def test_anchor_cache_round_trip_preserves_templates_and_version_ledger(

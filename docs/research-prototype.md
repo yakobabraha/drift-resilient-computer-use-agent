@@ -230,18 +230,26 @@ step. Preconditions are evaluated against the current graph before grounding.
 If they fail, the supervisor may dismiss a blocker or wait for asynchronous UI
 state without incorrectly advancing the plan.
 
-After every action, the coordinator observes the UI, synthesizes a new
-hierarchy, rebuilds the graph, and evaluates the step's postconditions. Raw
-environment success and semantic success are recorded separately. Only the
-latter accepts task progress. A reflex whose action reports success but fails
-to produce its declared effect is routed through recovery instead of being
-repeated indefinitely.
+After every action, `ActionMonitor` records three independent evidence
+channels: command delivery from the environment, visible pixel response in a
+padded target crop or the complete screenshot, and semantic postcondition
+success in the rebuilt Scene Graph. Advancing actions are re-observed for a
+bounded number of samples when rendering is delayed. Progress is accepted only
+when all three channels agree, and only that accepted transition may update a
+visual anchor.
+
+Failures are classified as command delivery, missing visual response, or
+wrong semantic effect. This distinguishes a frozen or incorrect remote session
+from a click that changed the UI but produced the wrong result. A rejected
+fast-path action is routed through recovery instead of being repeated
+indefinitely.
 
 Finally, the planner is called again on every new graph. This receding-horizon
 behavior makes already-satisfied steps disappear and prevents later actions
 from being executed against stale state. The resulting trace records plan
-revision, precondition status, controller path, raw action outcome,
-postcondition status, and latency for every attempt.
+revision, precondition status, controller path, command delivery, target and
+screen change scores, semantic effect, monitor sampling and latency, failure
+category, and decision latency for every attempt.
 
 The in-memory cache persists across episodes when the same agent instance is
 reused, and can now be explicitly saved and restored across processes. Episode

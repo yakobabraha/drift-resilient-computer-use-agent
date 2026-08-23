@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
+from .action_monitor import ActionEvidence, ActionMonitor
 from .agent import Environment, HierarchicalHybridAgent
 from .models import Action, EpisodeResult, Observation, StepTrace, Task, TaskStep
 from .planning import Goal, Plan, PlanStep, Planner
@@ -23,14 +25,31 @@ class PlanExecutionTrace:
     confidence: float
     path: str
     preconditions_satisfied: bool
-    action_succeeded: bool
-    postconditions_satisfied: bool
+    command_delivered: bool
+    visual_response_observed: bool
+    semantic_effect_observed: bool
+    target_change_score: float
+    screen_change_score: float
+    visual_change_score: float
+    monitor_observations: int
+    monitor_latency_ms: float
+    failure_category: str | None
     accepted: bool
     anchor_invalidated: bool
     anchor_updated: bool
     anchor_version: int | None
     perturbed: bool
     latency_ms: float
+
+    @property
+    def action_succeeded(self) -> bool:
+        """Compatibility alias for the command-delivery signal."""
+        return self.command_delivered
+
+    @property
+    def postconditions_satisfied(self) -> bool:
+        """Compatibility alias for the semantic-effect signal."""
+        return self.semantic_effect_observed
 
 
 @dataclass(frozen=True)
@@ -44,6 +63,10 @@ class PlanExecutionResult:
     @property
     def latency_ms(self) -> float:
         return sum(trace.latency_ms for trace in self.traces)
+
+    @property
+    def monitor_latency_ms(self) -> float:
+        return sum(trace.monitor_latency_ms for trace in self.traces)
 
     def as_episode_result(self, task_name: str | None = None) -> EpisodeResult:
         """Project the richer trace onto the existing evaluation contract."""
@@ -90,9 +113,11 @@ class ExecutionCoordinator:
         self,
         planner: Planner,
         controller: HierarchicalHybridAgent | None = None,
+        action_monitor: ActionMonitor | None = None,
     ) -> None:
         self.planner = planner
         self.controller = controller or HierarchicalHybridAgent()
+        self.action_monitor = action_monitor or ActionMonitor()
         self.world_model: StructuralWorldModel | None = None
 
     @staticmethod
@@ -152,13 +177,44 @@ class ExecutionCoordinator:
                 recovery=recovering,
             )
 
-            action_succeeded = environment.execute(decision.action)
-            next_observation = environment.observe()
-            next_world = self._analyze(next_observation)
-            postconditions_satisfied = step.postconditions_satisfied(
-                next_world.scene_graph
+            command_delivered = environment.execute(decision.action)
+            monitor_started = time.perf_counter()
+            evidence: ActionEvidence | None = None
+            next_observation = observation
+            next_world = world
+            monitor_observations = 0
+            advances_step = (
+                decision.action.target_id == step.target.semantic_name
+                and decision.action.kind == step.action
             )
-            accepted = action_succeeded and postconditions_satisfied
+            observation_budget = (
+                self.action_monitor.config.max_observations
+                if command_delivered and advances_step
+                else 1
+            )
+            for sample_index in range(observation_budget):
+                if sample_index > 0 and self.action_monitor.config.poll_interval_ms:
+                    time.sleep(self.action_monitor.config.poll_interval_ms / 1000.0)
+                next_observation = environment.observe()
+                next_world = self._analyze(next_observation)
+                semantic_effect_observed = step.postconditions_satisfied(
+                    next_world.scene_graph
+                )
+                monitor_observations += 1
+                evidence = self.action_monitor.assess(
+                    observation,
+                    next_observation,
+                    action=decision.action,
+                    command_delivered=command_delivered,
+                    semantic_effect_observed=semantic_effect_observed,
+                    fallback_bounds=decision.bounds,
+                )
+                if evidence.accepted:
+                    break
+            if evidence is None:  # defensive; config requires at least one sample
+                raise RuntimeError("ActionMonitor produced no evidence")
+            monitor_latency_ms = (time.perf_counter() - monitor_started) * 1000.0
+            accepted = evidence.accepted
             anchor_invalidated = False
             anchor_updated = False
             anchor_version: int | None = None
@@ -184,7 +240,7 @@ class ExecutionCoordinator:
                 if decision.path == "fast_path":
                     anchor_invalidated = self.controller.perception.anchors.invalidate(
                         step.target.semantic_name,
-                        "postcondition-not-observed",
+                        evidence.failure_category or "action-monitor-rejected",
                     )
                 recovery_step_id = step.step_id
 
@@ -197,8 +253,15 @@ class ExecutionCoordinator:
                 confidence=decision.confidence,
                 path=decision.path,
                 preconditions_satisfied=preconditions_satisfied,
-                action_succeeded=action_succeeded,
-                postconditions_satisfied=postconditions_satisfied,
+                command_delivered=evidence.command_delivered,
+                visual_response_observed=evidence.visual_response_observed,
+                semantic_effect_observed=evidence.semantic_effect_observed,
+                target_change_score=evidence.target_change_score,
+                screen_change_score=evidence.screen_change_score,
+                visual_change_score=evidence.visual_change_score,
+                monitor_observations=monitor_observations,
+                monitor_latency_ms=monitor_latency_ms,
+                failure_category=evidence.failure_category,
                 accepted=accepted,
                 anchor_invalidated=anchor_invalidated,
                 anchor_updated=anchor_updated,

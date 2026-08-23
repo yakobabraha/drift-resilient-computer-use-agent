@@ -110,7 +110,10 @@ def test_coordinator_executes_and_verifies_each_planned_step() -> None:
     ]
     assert all(trace.preconditions_satisfied for trace in result.traces)
     assert all(trace.action_succeeded for trace in result.traces)
+    assert all(trace.command_delivered for trace in result.traces)
+    assert all(trace.visual_response_observed for trace in result.traces)
     assert all(trace.postconditions_satisfied for trace in result.traces)
+    assert all(trace.semantic_effect_observed for trace in result.traces)
     assert all(trace.accepted for trace in result.traces)
     assert all(trace.path == "fast_path" for trace in result.traces)
     assert result.as_episode_result().success
@@ -189,8 +192,10 @@ def test_reported_action_success_is_rejected_when_postcondition_fails() -> None:
     rejected, repaired = result.traces[:2]
     assert rejected.path == "fast_path"
     assert rejected.action_succeeded
+    assert not rejected.visual_response_observed
     assert not rejected.postconditions_satisfied
     assert not rejected.accepted
+    assert rejected.failure_category == "no-visible-ui-response"
     assert repaired.plan_step_id == rejected.plan_step_id == "enter-vendor"
     assert repaired.path == "recover"
     assert repaired.accepted

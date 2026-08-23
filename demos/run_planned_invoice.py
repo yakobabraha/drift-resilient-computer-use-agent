@@ -63,6 +63,11 @@ class ConsoleObserver:
         print(
             f"  attempt {trace.attempt}: {trace.plan_step_id} | "
             f"{trace.path} | {trace.action.kind.value} | {verification} | "
+            f"command={'yes' if trace.command_delivered else 'no'} | "
+            f"visual={'yes' if trace.visual_response_observed else 'no'} "
+            f"({trace.visual_change_score:.4f}) | "
+            f"semantic={'yes' if trace.semantic_effect_observed else 'no'} | "
+            f"monitor={trace.monitor_observations}x/{trace.monitor_latency_ms:.0f}ms | "
             f"confidence={trace.confidence:.3f}{anchor}",
             flush=True,
         )

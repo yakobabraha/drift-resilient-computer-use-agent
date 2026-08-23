@@ -1,5 +1,6 @@
 """Research prototype for resilient computer-use agents."""
 
+from .action_monitor import ActionEvidence, ActionMonitor, ActionMonitorConfig
 from .affordance_integration import (
     AffordanceIntegrationResult,
     EdgeBasedUIObjectDetector,
@@ -38,6 +39,9 @@ from .world_model import StructuralMediator, StructuralWorldModel
 __all__ = [
     "Action",
     "ActionDecision",
+    "ActionEvidence",
+    "ActionMonitor",
+    "ActionMonitorConfig",
     "ActionType",
     "AffordanceIntegrationResult",
     "AgentConfig",
