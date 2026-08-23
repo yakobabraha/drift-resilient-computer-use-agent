@@ -14,7 +14,19 @@ from .affordance_integration import (
 )
 from .agent import ActionDecision, HierarchicalHybridAgent, PureVLMPolicy
 from .config import AgentConfig
-from .execution import ExecutionCoordinator, PlanExecutionResult, PlanExecutionTrace
+from .execution import (
+    ExecutionCoordinator,
+    ExecutionObserver,
+    PlanExecutionResult,
+    PlanExecutionTrace,
+)
+from .goal_interpreter import (
+    GoalInterpretationError,
+    GoalInterpreter,
+    InvoiceGoalSpec,
+    OpenAIInvoiceGoalInterpreter,
+    RuleBasedInvoiceGoalInterpreter,
+)
 from .hierarchy import HierarchyNodeKind, UIHierarchy, VisualHierarchySynthesizer
 from .invoice_planner import InvoicePlanner
 from .models import Action, ActionType, GroundingRepair, Rect, Task
@@ -33,14 +45,19 @@ __all__ = [
     "HierarchicalHybridAgent",
     "HierarchyNodeKind",
     "HybridAffordanceIntegrator",
+    "InvoiceGoalSpec",
     "InvoicePlanner",
     "IntegratedAffordance",
+    "OpenAIInvoiceGoalInterpreter",
     "OpenAIVisionReasoner",
     "Condition",
     "ConditionKind",
     "EntityQuery",
     "ExecutionCoordinator",
+    "ExecutionObserver",
     "Goal",
+    "GoalInterpretationError",
+    "GoalInterpreter",
     "GroundingRepair",
     "Plan",
     "PlanExecutionResult",
@@ -52,6 +69,7 @@ __all__ = [
     "PerceptModality",
     "PureVLMPolicy",
     "Rect",
+    "RuleBasedInvoiceGoalInterpreter",
     "SemanticSceneGraph",
     "SemanticSceneGraphBuilder",
     "SensorFailure",

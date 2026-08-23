@@ -129,7 +129,39 @@ comma-separated.
 map a renamed control (for example `Supplier organisation`) back to the stable
 task target (`Vendor`), while the browser still validates the observed name.
 
-### Existing hybrid agent on the invoice app
+### Instruction-driven planning demo
+
+This is the preferred end-to-end demonstration. It converts a natural-language
+request into a validated `Goal`, uses `InvoicePlanner` to derive the remaining
+steps from the current Semantic Scene Graph, and runs those steps through the
+hybrid Reflex/Supervisor controller. The browser is visible by default, while
+the terminal reports plan revisions, controller paths, postcondition checks,
+and visual-anchor updates.
+
+```powershell
+.venv\Scripts\python.exe demos\run_planned_invoice.py `
+  --instruction "Create an invoice for ACME GmbH, invoice number INV-42, amount 1499.00 euros, due on 2026-09-30, and submit it." `
+  --drift relocation,style,popup,label
+```
+
+The default two fixed-seed episodes make amortization visible: the first
+episode can invoke the VLM supervisor and teach the anchor cache, while the
+second can reuse verified anchors. Use `--headless` for unattended execution,
+`--vary-seed` for a different layout each episode, or `--episodes 1` for a
+short run.
+
+An API-free version accepts the documented sentence format and supports stable
+semantic drift modes:
+
+```powershell
+.venv\Scripts\python.exe demos\run_planned_invoice.py --offline --drift relocation,style
+```
+
+The natural-language interpreter only produces structured invoice data. It
+does not generate clicks or a plan; deterministic planning and hybrid
+grounding remain separate architectural responsibilities.
+
+### Legacy static-task hybrid demo
 
 The integration runner now connects the real OpenAI vision fallback to
 `HierarchicalHybridAgent`. It sends a screenshot plus a compact list of visible

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
 from .agent import Environment, HierarchicalHybridAgent
 from .models import Action, EpisodeResult, Observation, StepTrace, Task, TaskStep
@@ -68,6 +69,14 @@ class PlanExecutionResult:
         )
 
 
+class ExecutionObserver(Protocol):
+    """Optional observability boundary for demos, logs, and experiments."""
+
+    def plan_created(self, revision: int, plan: Plan) -> None: ...
+
+    def attempt_completed(self, trace: PlanExecutionTrace) -> None: ...
+
+
 class ExecutionCoordinator:
     """Connect planning, grounding, acting, verification and replanning.
 
@@ -107,6 +116,7 @@ class ExecutionCoordinator:
         *,
         seed: int = 0,
         bootstrap_task: Task | None = None,
+        observer: ExecutionObserver | None = None,
     ) -> PlanExecutionResult:
         """Pursue ``goal`` until its graph conditions hold or budget expires.
 
@@ -119,6 +129,8 @@ class ExecutionCoordinator:
         world = self._analyze(observation)
         plan = self.planner.create_plan(goal, world.scene_graph)
         plans_created = 1
+        if observer is not None:
+            observer.plan_created(plans_created, plan)
         traces: list[PlanExecutionTrace] = []
         recovery_step_id: str | None = None
 
@@ -176,31 +188,34 @@ class ExecutionCoordinator:
                     )
                 recovery_step_id = step.step_id
 
-            traces.append(
-                PlanExecutionTrace(
-                    attempt=len(traces) + 1,
-                    plan_revision=plans_created,
-                    plan_step_id=step.step_id,
-                    semantic_target=step.target.semantic_name,
-                    action=decision.action,
-                    confidence=decision.confidence,
-                    path=decision.path,
-                    preconditions_satisfied=preconditions_satisfied,
-                    action_succeeded=action_succeeded,
-                    postconditions_satisfied=postconditions_satisfied,
-                    accepted=accepted,
-                    anchor_invalidated=anchor_invalidated,
-                    anchor_updated=anchor_updated,
-                    anchor_version=anchor_version,
-                    perturbed=bool(observation.metadata.get("perturbed")),
-                    latency_ms=decision.latency_ms,
-                )
+            trace = PlanExecutionTrace(
+                attempt=len(traces) + 1,
+                plan_revision=plans_created,
+                plan_step_id=step.step_id,
+                semantic_target=step.target.semantic_name,
+                action=decision.action,
+                confidence=decision.confidence,
+                path=decision.path,
+                preconditions_satisfied=preconditions_satisfied,
+                action_succeeded=action_succeeded,
+                postconditions_satisfied=postconditions_satisfied,
+                accepted=accepted,
+                anchor_invalidated=anchor_invalidated,
+                anchor_updated=anchor_updated,
+                anchor_version=anchor_version,
+                perturbed=bool(observation.metadata.get("perturbed")),
+                latency_ms=decision.latency_ms,
             )
+            traces.append(trace)
+            if observer is not None:
+                observer.attempt_completed(trace)
 
             observation = next_observation
             world = next_world
             plan = self.planner.create_plan(goal, world.scene_graph)
             plans_created += 1
+            if observer is not None:
+                observer.plan_created(plans_created, plan)
 
         return PlanExecutionResult(
             goal=goal,

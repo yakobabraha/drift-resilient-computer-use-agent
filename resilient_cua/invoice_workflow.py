@@ -20,20 +20,37 @@ INVOICE_GOAL = Goal(
     },
 )
 
-INVOICE_TASK = Task(
-    "controlled-invoice-entry",
-    (
-        TaskStep("Vendor", ActionType.TYPE, INVOICE_GOAL.parameters["vendor"]),
-        TaskStep(
-            "Invoice number",
-            ActionType.TYPE,
-            INVOICE_GOAL.parameters["invoice_number"],
+_REQUIRED_GOAL_PARAMETERS = ("vendor", "invoice_number", "amount", "due_date")
+
+
+def invoice_task_for_goal(goal: Goal) -> Task:
+    """Adapt a semantic invoice Goal to the environment's legacy Task API.
+
+    The returned task is not used for planning. It only lets environments
+    that still track expected actions verify cursor progress and completion.
+    """
+    if goal.name != "invoice_saved":
+        raise ValueError(f"unsupported invoice goal: {goal.name!r}")
+    missing = [key for key in _REQUIRED_GOAL_PARAMETERS if key not in goal.parameters]
+    if missing:
+        raise ValueError("invoice goal is missing parameters: " + ", ".join(missing))
+    return Task(
+        "controlled-invoice-entry",
+        (
+            TaskStep("Vendor", ActionType.TYPE, goal.parameters["vendor"]),
+            TaskStep(
+                "Invoice number",
+                ActionType.TYPE,
+                goal.parameters["invoice_number"],
+            ),
+            TaskStep("Amount", ActionType.TYPE, goal.parameters["amount"]),
+            TaskStep("Due date", ActionType.TYPE, goal.parameters["due_date"]),
+            TaskStep("Submit invoice", ActionType.CLICK),
         ),
-        TaskStep("Amount", ActionType.TYPE, INVOICE_GOAL.parameters["amount"]),
-        TaskStep("Due date", ActionType.TYPE, INVOICE_GOAL.parameters["due_date"]),
-        TaskStep("Submit invoice", ActionType.CLICK),
-    ),
-)
+    )
+
+
+INVOICE_TASK = invoice_task_for_goal(INVOICE_GOAL)
 
 # These modes preserve the task's accessible semantics and are executable in
 # the API-free bootstrap mode. Popup, async, and label drift require a real
