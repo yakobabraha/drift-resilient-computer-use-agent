@@ -45,6 +45,7 @@ class ActionEvidence:
     target_change_score: float
     screen_change_score: float
     visual_change_score: float
+    information_gain_observed: bool
     accepted: bool
     failure_category: str | None
 
@@ -136,6 +137,7 @@ class ActionMonitor:
         command_delivered: bool,
         semantic_effect_observed: bool,
         fallback_bounds: Rect | None = None,
+        epistemic: bool = False,
     ) -> ActionEvidence:
         """Produce an auditable verdict from independent evidence channels."""
         screen_score = self._change_score(before.screenshot, after.screenshot)
@@ -158,11 +160,19 @@ class ActionMonitor:
             target_score >= self.config.target_change_threshold
             or screen_score >= self.config.screen_change_threshold
         )
+        information_gain = bool(command_delivered and visual_response)
         accepted = bool(
-            command_delivered and visual_response and semantic_effect_observed
+            not epistemic
+            and command_delivered
+            and visual_response
+            and semantic_effect_observed
         )
         if not command_delivered:
             failure = "command-not-delivered"
+        elif epistemic and not visual_response:
+            failure = "no-information-gain"
+        elif epistemic:
+            failure = None
         elif not visual_response:
             failure = "no-visible-ui-response"
         elif not semantic_effect_observed:
@@ -176,6 +186,7 @@ class ActionMonitor:
             target_change_score=target_score,
             screen_change_score=screen_score,
             visual_change_score=max(target_score, screen_score),
+            information_gain_observed=information_gain,
             accepted=accepted,
             failure_category=failure,
         )

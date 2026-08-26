@@ -112,6 +112,47 @@ def test_vlm_can_dismiss_blocking_ui_without_advancing_task() -> None:
     assert action.grounding_repair is None
 
 
+def test_vlm_can_hover_for_information_without_advancing_task() -> None:
+    decision = VisionDecision(
+        action="hover",
+        selected_node_id="supplier-field",
+        observed_name="Supplier organisation",
+        advances_task=False,
+        confidence=0.81,
+        rationale="Inspect the ambiguous field tooltip",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        _observation(), TaskStep("Vendor", ActionType.TYPE, "ACME GmbH")
+    )
+
+    assert action.kind == ActionType.HOVER
+    assert action.target_id == "Supplier organisation"
+    assert action.point == (50, 40)
+    assert action.grounding_repair is None
+
+
+def test_vlm_can_scroll_for_an_offscreen_target() -> None:
+    decision = VisionDecision(
+        action="scroll",
+        scroll_delta_y=640,
+        advances_task=False,
+        confidence=0.72,
+        rationale="Search below the viewport",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        _observation(), TaskStep("Submit invoice", ActionType.CLICK)
+    )
+
+    assert action.kind == ActionType.SCROLL
+    assert action.scroll_delta == (0, 640)
+    assert action.target_id is None
+    assert action.grounding_repair is None
+
+
 def test_raw_visual_grounding_preserves_supervisor_bounding_box() -> None:
     decision = VisionDecision(
         action="click",

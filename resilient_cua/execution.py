@@ -6,8 +6,14 @@ import time
 from dataclasses import dataclass
 from typing import Protocol
 
+from .active_perception import ActivePerceptionPolicy
 from .action_monitor import ActionEvidence, ActionMonitor
-from .agent import Environment, HierarchicalHybridAgent
+from .agent import (
+    ActionDecision,
+    ControlState,
+    Environment,
+    HierarchicalHybridAgent,
+)
 from .models import Action, EpisodeResult, Observation, StepTrace, Task, TaskStep
 from .planning import Goal, Plan, PlanStep, Planner
 from .world_model import StructuralWorldModel
@@ -31,6 +37,10 @@ class PlanExecutionTrace:
     target_change_score: float
     screen_change_score: float
     visual_change_score: float
+    information_gain_observed: bool
+    epistemic_action: bool
+    active_perception_reason: str | None
+    active_perception_attempt: int | None
     monitor_observations: int
     monitor_latency_ms: float
     failure_category: str | None
@@ -114,10 +124,12 @@ class ExecutionCoordinator:
         planner: Planner,
         controller: HierarchicalHybridAgent | None = None,
         action_monitor: ActionMonitor | None = None,
+        active_perception: ActivePerceptionPolicy | None = None,
     ) -> None:
         self.planner = planner
         self.controller = controller or HierarchicalHybridAgent()
         self.action_monitor = action_monitor or ActionMonitor()
+        self.active_perception = active_perception or ActivePerceptionPolicy()
         self.world_model: StructuralWorldModel | None = None
 
     @staticmethod
@@ -158,6 +170,7 @@ class ExecutionCoordinator:
             observer.plan_created(plans_created, plan)
         traces: list[PlanExecutionTrace] = []
         recovery_step_id: str | None = None
+        active_attempts: dict[str, int] = {}
 
         while not plan.complete and len(traces) < self.controller.config.max_steps:
             step = plan.steps[0]
@@ -169,13 +182,46 @@ class ExecutionCoordinator:
             recovering = (
                 preconditions_satisfied and recovery_step_id == step.step_id
             )
-            decision = self.controller.decide_action(
+            controller_step = self._controller_step(step)
+            grounding = self.controller.perception.resolve(
                 observation,
-                self._controller_step(step),
+                controller_step.target,
                 observed_target=observed_target,
-                force_deliberate=not preconditions_satisfied or recovering,
-                recovery=recovering,
             )
+            blocked = any(
+                graph.blockers_of(entity.entity_id) for entity in resolved
+            )
+            active_decision = None
+            if not recovering:
+                active_decision = self.active_perception.propose(
+                    observation,
+                    controller_step,
+                    grounding,
+                    observed_target=observed_target,
+                    attempt=active_attempts.get(step.step_id, 0),
+                    blocked=blocked,
+                )
+            if active_decision is not None:
+                active_attempts[step.step_id] = active_decision.attempt
+                decision = ActionDecision(
+                    action=active_decision.action,
+                    confidence=grounding.confidence,
+                    path=ControlState.ACTIVE_PERCEPTION.value,
+                    latency_ms=self.controller.config.active_perception_latency_ms,
+                    bounds=grounding.bounds,
+                    epistemic=True,
+                    active_perception_reason=active_decision.reason,
+                    active_perception_attempt=active_decision.attempt,
+                )
+            else:
+                decision = self.controller.decide_action(
+                    observation,
+                    controller_step,
+                    observed_target=observed_target,
+                    force_deliberate=not preconditions_satisfied or recovering,
+                    recovery=recovering,
+                    grounding=grounding,
+                )
 
             command_delivered = environment.execute(decision.action)
             monitor_started = time.perf_counter()
@@ -208,6 +254,7 @@ class ExecutionCoordinator:
                     command_delivered=command_delivered,
                     semantic_effect_observed=semantic_effect_observed,
                     fallback_bounds=decision.bounds,
+                    epistemic=decision.epistemic,
                 )
                 if evidence.accepted:
                     break
@@ -232,6 +279,12 @@ class ExecutionCoordinator:
                 if learned is not None:
                     anchor_updated = True
                     anchor_version = learned.version
+                recovery_step_id = None
+                active_attempts.pop(step.step_id, None)
+            elif decision.epistemic:
+                # Epistemic actions deliberately do not advance the plan,
+                # invalidate anchors, or force recovery. Their new observation
+                # is replanned and the bounded policy may inspect once more.
                 recovery_step_id = None
             elif preconditions_satisfied:
                 # A low-level API may report success even though the semantic
@@ -259,6 +312,10 @@ class ExecutionCoordinator:
                 target_change_score=evidence.target_change_score,
                 screen_change_score=evidence.screen_change_score,
                 visual_change_score=evidence.visual_change_score,
+                information_gain_observed=evidence.information_gain_observed,
+                epistemic_action=decision.epistemic,
+                active_perception_reason=decision.active_perception_reason,
+                active_perception_attempt=decision.active_perception_attempt,
                 monitor_observations=monitor_observations,
                 monitor_latency_ms=monitor_latency_ms,
                 failure_category=evidence.failure_category,

@@ -23,7 +23,7 @@ class DeliberativeReasoner(Protocol):
 class VisionDecision(BaseModel):
     """Strict action contract returned by the vision-language model."""
 
-    action: Literal["click", "type", "wait", "fail"]
+    action: Literal["click", "type", "hover", "scroll", "wait", "fail"]
     selected_node_id: str | None = None
     x: int | None = None
     y: int | None = None
@@ -31,6 +31,7 @@ class VisionDecision(BaseModel):
     bbox_y: int | None = None
     bbox_width: int | None = None
     bbox_height: int | None = None
+    scroll_delta_y: int | None = None
     observed_name: str | None = None
     advances_task: bool
     confidence: float = Field(ge=0.0, le=1.0)
@@ -47,6 +48,8 @@ Rules:
 - With raw x/y, also return bbox_x/bbox_y/bbox_width/bbox_height for the target.
 - If a blocking modal or popup is present, dismiss it first and set advances_task=false.
 - If controls are still loading or the target is temporarily absent, choose wait.
+- To reveal a tooltip or inspect an ambiguous control safely, choose hover and set advances_task=false.
+- If the target may be outside the viewport, choose scroll with scroll_delta_y and set advances_task=false.
 - A renamed but semantically equivalent control can satisfy the task; set advances_task=true.
 - Never invent text to enter. The controller supplies the task's exact value locally.
 - Set advances_task=true only when the chosen action directly performs the requested task step.
@@ -247,6 +250,20 @@ class OpenAIVisionReasoner:
 
         if decision.action == "wait":
             return Action(ActionType.WAIT, rationale=f"vlm: {decision.rationale}")
+        if decision.action == "scroll":
+            if decision.advances_task:
+                return Action(
+                    ActionType.FAIL,
+                    step.target,
+                    rationale="vlm-scroll-cannot-advance-task",
+                )
+            delta_y = decision.scroll_delta_y or 520
+            delta_y = max(-1200, min(1200, delta_y))
+            return Action(
+                ActionType.SCROLL,
+                scroll_delta=(0, delta_y),
+                rationale=f"vlm: {decision.rationale}",
+            )
         if decision.action == "fail":
             return Action(
                 ActionType.FAIL,
@@ -265,6 +282,12 @@ class OpenAIVisionReasoner:
             )
 
         kind = ActionType(decision.action)
+        if kind == ActionType.HOVER and decision.advances_task:
+            return Action(
+                ActionType.FAIL,
+                step.target,
+                rationale="vlm-hover-cannot-advance-task",
+            )
         if decision.advances_task and kind != step.action:
             return Action(
                 ActionType.FAIL,

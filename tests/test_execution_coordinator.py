@@ -132,7 +132,14 @@ def test_scene_graph_grounding_survives_label_drift() -> None:
         environment.close()
 
     assert result.success
-    vendor = result.traces[0]
+    inspection, vendor = result.traces[:2]
+    assert inspection.semantic_target == "Vendor"
+    assert inspection.action.kind == ActionType.HOVER
+    assert inspection.path == "active_perception"
+    assert inspection.epistemic_action
+    assert not inspection.accepted
+    assert not inspection.anchor_updated
+
     assert vendor.semantic_target == "Vendor"
     assert vendor.action.target_id == "Vendor"
     assert vendor.action.observed_target == "Supplier organisation"
@@ -218,5 +225,6 @@ def test_async_absence_causes_wait_and_replanning() -> None:
     assert waits
     assert all(not trace.preconditions_satisfied for trace in waits)
     assert all(not trace.accepted for trace in waits)
+    assert any(trace.path == "active_perception" for trace in waits)
     assert result.traces[-1].plan_step_id == "submit-invoice"
     assert result.traces[-1].accepted

@@ -99,3 +99,19 @@ def test_failed_delivery_has_priority_over_other_evidence() -> None:
 def test_monitor_configuration_rejects_invalid_polling_budget() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         ActionMonitorConfig(max_observations=0)
+
+
+def test_epistemic_action_records_information_without_advancing_task() -> None:
+    before, after = _images(target_changed=True)
+    evidence = ActionMonitor().assess(
+        _observation(before),
+        _observation(after),
+        action=Action(ActionType.HOVER, "Save", TARGET.center),
+        command_delivered=True,
+        semantic_effect_observed=False,
+        epistemic=True,
+    )
+
+    assert evidence.information_gain_observed
+    assert not evidence.accepted
+    assert evidence.failure_category is None

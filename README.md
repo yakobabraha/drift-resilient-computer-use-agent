@@ -265,6 +265,26 @@ anchor with that reason before supervisor recovery.
 monitor observation count, monitor latency, and failure category. The planned
 invoice demo prints this evidence live for every attempt.
 
+### Active perception
+
+`ActivePerceptionPolicy` performs bounded epistemic actions before invoking the
+VLM supervisor. It can hover once over an uncertain, conflicting, or
+semantically renamed affordance; wait/re-observe while the environment reports
+a loading state; and scroll when a target is absent but the environment reports
+more content outside the viewport. Modal blockers always bypass this policy so
+the supervisor can handle them safely.
+
+`HOVER`, `SCROLL`, and `WAIT` are information-gathering actions. They never
+advance a `PlanStep`, satisfy a task action, update an anchor, or invalidate an
+anchor. Their observations rebuild the hierarchy and Scene Graph before the
+same semantic step is replanned. If the bounded attempt budget produces no
+resolution, the normal VLM fallback resumes.
+
+The Action Monitor records `information_gain_observed` separately from task
+acceptance. Playwright supports real pointer movement, scrolling, loading and
+viewport metadata; the PiP adapter maps the same actions to `move_to` and
+`scroll` child-session commands.
+
 ### Structural world model
 
 The controlled Playwright path now implements the paper's next two pattern

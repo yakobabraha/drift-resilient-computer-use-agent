@@ -1,5 +1,10 @@
 """Research prototype for resilient computer-use agents."""
 
+from .active_perception import (
+    ActivePerceptionConfig,
+    ActivePerceptionDecision,
+    ActivePerceptionPolicy,
+)
 from .action_monitor import ActionEvidence, ActionMonitor, ActionMonitorConfig
 from .affordance_integration import (
     AffordanceIntegrationResult,
@@ -42,6 +47,9 @@ __all__ = [
     "ActionEvidence",
     "ActionMonitor",
     "ActionMonitorConfig",
+    "ActivePerceptionConfig",
+    "ActivePerceptionDecision",
+    "ActivePerceptionPolicy",
     "ActionType",
     "AffordanceIntegrationResult",
     "AgentConfig",

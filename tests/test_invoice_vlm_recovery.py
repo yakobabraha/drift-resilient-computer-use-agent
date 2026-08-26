@@ -75,7 +75,11 @@ def test_deliberative_contract_recovers_real_browser_drift(drift: str) -> None:
 
     assert result.success
     assert any(trace.path == "deliberate" for trace in result.traces)
-    assert all(trace.latency_ms == 11.0 for trace in result.traces if trace.path != "fast_path")
+    assert all(
+        trace.latency_ms == 11.0
+        for trace in result.traces
+        if trace.path in {"deliberate", "recover"}
+    )
     if drift == "popup":
         assert result.traces[0].action.target_id == "Dismiss popup"
     if drift == "async":

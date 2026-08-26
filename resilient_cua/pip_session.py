@@ -185,6 +185,23 @@ class PipDesktopEnvironment:
                     {"tool_name": "click_at", "parameters": {"x": action.point[0], "y": action.point[1]}}
                 )
             commands.append({"tool_name": "type_text", "parameters": {"text": action.text or ""}})
+        elif action.kind == ActionType.HOVER:
+            if action.point is None:
+                return False
+            commands = [
+                {
+                    "tool_name": "move_to",
+                    "parameters": {"x": action.point[0], "y": action.point[1]},
+                }
+            ]
+        elif action.kind == ActionType.SCROLL:
+            delta_x, delta_y = action.scroll_delta or (0, 520)
+            commands = [
+                {
+                    "tool_name": "scroll",
+                    "parameters": {"delta_x": delta_x, "delta_y": delta_y},
+                }
+            ]
         elif action.kind == ActionType.WAIT:
             commands = [{"tool_name": "wait", "parameters": {"seconds": 0.5}}]
         else:

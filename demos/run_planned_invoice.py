@@ -54,7 +54,14 @@ class ConsoleObserver:
         )
 
     def attempt_completed(self, trace: PlanExecutionTrace) -> None:
-        verification = "verified" if trace.accepted else "not verified"
+        if trace.epistemic_action:
+            verification = (
+                "information gained"
+                if trace.information_gain_observed
+                else "no information gained"
+            )
+        else:
+            verification = "verified" if trace.accepted else "not verified"
         anchor = ""
         if trace.anchor_invalidated:
             anchor = " | stale anchor invalidated"
@@ -68,7 +75,9 @@ class ConsoleObserver:
             f"({trace.visual_change_score:.4f}) | "
             f"semantic={'yes' if trace.semantic_effect_observed else 'no'} | "
             f"monitor={trace.monitor_observations}x/{trace.monitor_latency_ms:.0f}ms | "
-            f"confidence={trace.confidence:.3f}{anchor}",
+            f"confidence={trace.confidence:.3f}"
+            f"{' | reason=' + trace.active_perception_reason if trace.active_perception_reason else ''}"
+            f"{anchor}",
             flush=True,
         )
 

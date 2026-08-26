@@ -322,11 +322,35 @@ class PlaywrightEnvironment:
         png = self.page.screenshot(type="png")
         with Image.open(io.BytesIO(png)) as image:
             screenshot = np.asarray(image.convert("RGB")).copy()
-        drift = self.page.evaluate(
+        page_state = self.page.evaluate(
             """() => {
               const configured = new URL(location.href).searchParams.get('drift');
               const marker = document.documentElement.dataset.drift || document.body?.dataset.drift;
-              return Boolean((configured && configured !== 'none') || marker === 'true');
+              const root = document.scrollingElement || document.documentElement;
+              const loadingSelectors = [
+                '[aria-busy="true"]', '[data-loading="true"]',
+                '[data-testid*="loading" i]', '[id*="loading" i]'
+              ];
+              const loading = loadingSelectors.some(selector =>
+                Array.from(document.querySelectorAll(selector)).some(element => {
+                  const rect = element.getBoundingClientRect();
+                  const style = getComputedStyle(element);
+                  return !element.hidden && rect.width > 0 && rect.height > 0 &&
+                    style.display !== 'none' && style.visibility !== 'hidden';
+                })
+              );
+              const maxScrollX = Math.max(0, root.scrollWidth - innerWidth);
+              const maxScrollY = Math.max(0, root.scrollHeight - innerHeight);
+              return {
+                perturbed: Boolean((configured && configured !== 'none') || marker === 'true'),
+                loading,
+                scrollX: Math.round(root.scrollLeft),
+                scrollY: Math.round(root.scrollTop),
+                maxScrollX: Math.round(maxScrollX),
+                maxScrollY: Math.round(maxScrollY),
+                canScrollDown: root.scrollTop < maxScrollY - 1,
+                canScrollUp: root.scrollTop > 1
+              };
             }"""
         )
         return Observation(
@@ -340,7 +364,14 @@ class PlaywrightEnvironment:
                 "title": self.page.title(),
                 "viewport": self.viewport,
                 "task_cursor": self._cursor,
-                "perturbed": bool(drift),
+                "perturbed": bool(page_state["perturbed"]),
+                "loading": bool(page_state["loading"]),
+                "scroll_x": int(page_state["scrollX"]),
+                "scroll_y": int(page_state["scrollY"]),
+                "max_scroll_x": int(page_state["maxScrollX"]),
+                "max_scroll_y": int(page_state["maxScrollY"]),
+                "can_scroll_down": bool(page_state["canScrollDown"]),
+                "can_scroll_up": bool(page_state["canScrollUp"]),
             },
         )
 
@@ -403,6 +434,21 @@ class PlaywrightEnvironment:
                     [action.point[0], action.point[1]],
                 )
                 success = str(actual) == (action.text or "")
+
+        elif action.kind == ActionType.HOVER and action.point is not None:
+            x, y = action.point
+            if 0 <= x < self.viewport[0] and 0 <= y < self.viewport[1]:
+                self.page.mouse.move(x, y)
+                self.page.wait_for_timeout(self.action_settle_ms)
+                success = True
+
+        elif action.kind == ActionType.SCROLL:
+            delta_x, delta_y = action.scroll_delta or (0, int(self.viewport[1] * 0.65))
+            if action.point is not None:
+                self.page.mouse.move(action.point[0], action.point[1])
+            self.page.mouse.wheel(delta_x, delta_y)
+            self.page.wait_for_timeout(self.action_settle_ms)
+            success = True
 
         elif action.kind == ActionType.WAIT:
             self.page.wait_for_timeout(self.action_settle_ms)

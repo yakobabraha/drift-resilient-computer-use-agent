@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -76,5 +77,52 @@ def test_hybrid_agent_uses_environment_protocol_on_real_page() -> None:
         result = agent.run(env, task)
         assert result.success
         assert result.traces[0].path == "fast_path"
+    finally:
+        env.close()
+
+
+def test_hover_reveals_information_without_advancing_task(tmp_path: Path) -> None:
+    page = tmp_path / "hover.html"
+    page.write_text(
+        """<!doctype html><style>
+        #tip { visibility: hidden; background: black; color: white; }
+        #inspect:hover + #tip { visibility: visible; }
+        </style><button id='inspect'>Ambiguous action</button>
+        <span id='tip'>Submit invoice</span>""",
+        encoding="utf-8",
+    )
+    env = _environment(page)
+    try:
+        before = env.reset(
+            Task("inspect", (TaskStep("Ambiguous action", ActionType.CLICK),))
+        )
+        button = next(node for node in before.dom if node.name == "Ambiguous action")
+        assert env.execute(
+            Action(ActionType.HOVER, "Ambiguous action", button.bounds.center)
+        )
+        after = env.observe()
+        assert not np.array_equal(before.screenshot, after.screenshot)
+        assert not env.is_complete()
+    finally:
+        env.close()
+
+
+def test_scroll_exposes_viewport_state_for_active_perception(tmp_path: Path) -> None:
+    page = tmp_path / "scroll.html"
+    page.write_text(
+        """<!doctype html><style>body { height: 2600px; }</style>
+        <button style='position:absolute;top:1100px'>Save</button>""",
+        encoding="utf-8",
+    )
+    env = _environment(page)
+    try:
+        before = env.reset(Task("search", ()))
+        assert before.metadata["can_scroll_down"]
+        assert before.metadata["scroll_y"] == 0
+        assert env.execute(Action(ActionType.SCROLL, scroll_delta=(0, 600)))
+        after = env.observe()
+        assert after.metadata["scroll_y"] > 0
+        assert after.metadata["can_scroll_up"]
+        assert not np.array_equal(before.screenshot, after.screenshot)
     finally:
         env.close()

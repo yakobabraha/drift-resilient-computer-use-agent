@@ -10,6 +10,7 @@ from .models import (
     ActionType,
     Anchor,
     EpisodeResult,
+    FusedTarget,
     Observation,
     Rect,
     StepTrace,
@@ -33,6 +34,7 @@ class Environment(Protocol):
 
 class ControlState(str, Enum):
     FAST_PATH = "fast_path"
+    ACTIVE_PERCEPTION = "active_perception"
     DELIBERATE = "deliberate"
     RECOVER = "recover"
     COMPLETE = "complete"
@@ -48,6 +50,9 @@ class ActionDecision:
     path: str
     latency_ms: float
     bounds: Rect | None
+    epistemic: bool = False
+    active_perception_reason: str | None = None
+    active_perception_attempt: int | None = None
 
 
 class HierarchicalHybridAgent:
@@ -148,6 +153,7 @@ class HierarchicalHybridAgent:
         observed_target: str | None = None,
         force_deliberate: bool = False,
         recovery: bool = False,
+        grounding: FusedTarget | None = None,
     ) -> ActionDecision:
         """Ground one semantic step through the reflex/supervisor hierarchy.
 
@@ -156,7 +162,7 @@ class HierarchicalHybridAgent:
         current Semantic Scene Graph.  This keeps the fast executor reusable
         by both the legacy static task runner and the planning coordinator.
         """
-        fused = self.perception.resolve(
+        fused = grounding or self.perception.resolve(
             observation,
             step.target,
             observed_target=observed_target,

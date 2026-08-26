@@ -29,6 +29,8 @@ class Rect:
 class ActionType(str, Enum):
     CLICK = "click"
     TYPE = "type"
+    HOVER = "hover"
+    SCROLL = "scroll"
     WAIT = "wait"
     DONE = "done"
     FAIL = "fail"
@@ -65,6 +67,9 @@ class Action:
     # actual control (for example, Vendor -> Supplier organisation).
     observed_target: str | None = None
     grounding_repair: GroundingRepair | None = None
+    # Positive y scrolls down; negative y scrolls up. Epistemic actions never
+    # advance a PlanStep directly.
+    scroll_delta: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)

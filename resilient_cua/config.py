@@ -12,6 +12,7 @@ class AgentConfig:
     template_padding: int = 3
     max_steps: int = 30
     fast_path_latency_ms: float = 8.0
+    active_perception_latency_ms: float = 2.0
     vlm_latency_ms: float = 650.0
     min_template_variance: float = 2.0
 

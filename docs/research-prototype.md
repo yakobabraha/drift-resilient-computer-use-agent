@@ -244,6 +244,20 @@ from a click that changed the UI but produced the wrong result. A rejected
 fast-path action is routed through recovery instead of being repeated
 indefinitely.
 
+Before supervisory escalation, `ActivePerceptionPolicy` may issue a bounded
+epistemic action. An uncertain, conflicting, or semantically renamed
+affordance is hovered once to reveal tooltips or hover state. A missing target
+causes scrolling only when viewport metadata confirms additional content, and
+an explicit loading state causes wait/re-observe. Modal blockers inhibit this
+local policy and remain a supervisor responsibility.
+
+Epistemic actions never advance the plan or modify visual anchors. Their new
+observation is analyzed and replanned against the same semantic step.
+`information_gain_observed` records whether command delivery produced a visible
+change, independently of the still-unsatisfied business postcondition. The
+attempt budget prevents unproductive hover, scroll, or wait loops and restores
+the VLM fallback when uncertainty remains.
+
 Finally, the planner is called again on every new graph. This receding-horizon
 behavior makes already-satisfied steps disappear and prevents later actions
 from being executed against stale state. The resulting trace records plan
