@@ -129,9 +129,56 @@ comma-separated.
 map a renamed control (for example `Supplier organisation`) back to the stable
 task target (`Vendor`), while the browser still validates the observed name.
 
-### Instruction-driven planning demo
+### Application-independent planning demo
 
-This is the preferred end-to-end demonstration. It converts a natural-language
+This is the general-purpose execution path. It preserves an arbitrary natural-
+language instruction as the goal, presents the current Semantic Scene Graph to
+`OpenAIGeneralPlanner`, validates the returned semantic action locally, and
+stores the complete ordered plan. The coordinator executes and verifies each
+step locally, and calls the planner again only after repeated execution failure
+or missing final goal evidence. It imports no invoice
+goal schema, workflow, selector, or planner.
+
+The controlled invoice page is merely the default example:
+
+```powershell
+.venv\Scripts\python.exe demos\run_general_agent.py `
+  --episodes 2 `
+  --instruction "Create an invoice for ACME GmbH, invoice number INV-42, amount 1499.00 euros, due on 2026-09-30, and submit it."
+```
+
+With `--episodes 2`, the controller keeps the same cache. The first episode
+teaches verified anchors; on the unchanged page the second should print
+`visual-structural-fusion` and the new anchor version for each accepted action.
+The demo also prints planner calls, supervisor calls, controller latency,
+monitor latency, and total wall-clock time separately. The general planner is
+still called once at the start of each new episode.
+
+Popup recovery can be observed with the same whole plan:
+
+```powershell
+.venv\Scripts\python.exe demos\run_general_agent.py `
+  --drift popup `
+  --episodes 2 `
+  --instruction "Create an invoice for ACME GmbH, invoice number INV-42, amount 1499.00 euros, due on 2026-09-30, and submit it."
+```
+
+Use another web application with `--page PATH_OR_URL`, or observe an already
+open Windows desktop application through the PiP boundary:
+
+```powershell
+.venv\Scripts\python.exe demos\run_general_agent.py `
+  --pip-mode local `
+  --instruction "Create a new order for Alfreds containing five units of Chai and save it."
+```
+
+`--pip-mode coordinator` selects the isolated Windows child session when it is
+available. The general planner still receives only the normalized Scene Graph;
+the PiP adapter is a platform driver, not a Northwind workflow.
+
+### Deterministic invoice baseline
+
+This retained baseline converts a natural-language
 request into a validated `Goal`, uses `InvoicePlanner` to derive the remaining
 steps from the current Semantic Scene Graph, and runs those steps through the
 hybrid Reflex/Supervisor controller. The browser is visible by default, while
@@ -157,9 +204,42 @@ semantic drift modes:
 .venv\Scripts\python.exe demos\run_planned_invoice.py --offline --drift relocation,style
 ```
 
-The natural-language interpreter only produces structured invoice data. It
+The baseline natural-language interpreter only produces structured invoice data. It
 does not generate clicks or a plan; deterministic planning and hybrid
 grounding remain separate architectural responsibilities.
+
+### Batch invoice processing
+
+`InvoiceBatchProcessor` turns every validated CSV row into its own `Goal` and
+verified plan while retaining one browser, hybrid controller, and visual-anchor
+cache across the entire batch. One failed row is recorded and does not prevent
+later rows from running unless `--fail-fast` is selected. Duplicate invoice
+numbers for the same vendor, invalid amounts, invalid ISO dates, missing
+columns, and empty batches are rejected before the browser is changed.
+
+Run the included four-invoice batch without API calls:
+
+```powershell
+.venv\Scripts\python.exe demos\run_batch_invoices.py --offline
+```
+
+Use VLM recovery for popups or semantic label drift:
+
+```powershell
+.venv\Scripts\python.exe demos\run_batch_invoices.py --drift popup,label
+```
+
+The CSV contract is:
+
+```text
+vendor,invoice_number,amount,due_date
+ACME GmbH,INV-2026-0042,1499.00,2026-09-30
+```
+
+Each item resets the task page but not the controller. Thus the first invoice
+teaches anchors and later invoices can report `visual-structural-fusion` and
+use the fast path. This is batch orchestration around the reusable agent, not
+invoice logic embedded in perception or grounding.
 
 ### Legacy static-task hybrid demo
 
@@ -277,8 +357,9 @@ the supervisor can handle them safely.
 `HOVER`, `SCROLL`, and `WAIT` are information-gathering actions. They never
 advance a `PlanStep`, satisfy a task action, update an anchor, or invalidate an
 anchor. Their observations rebuild the hierarchy and Scene Graph before the
-same semantic step is replanned. If the bounded attempt budget produces no
-resolution, the normal VLM fallback resumes.
+same stored semantic step is attempted again. If the bounded attempt budget
+produces no resolution, the normal VLM fallback resumes. Successful epistemic
+actions update the world model without creating a new high-level plan.
 
 The Action Monitor records `information_gain_observed` separately from task
 acceptance. Playwright supports real pointer movement, scrolling, loading and
@@ -313,7 +394,30 @@ is routed to the supervisor so the blocker can be handled first.
 The scene graph remains independent from planning behavior; it is the explicit
 world-model interface consumed by the planner described below.
 
-### Deterministic invoice planner
+### General scene-graph planner
+
+`NaturalLanguageGoalInterpreter` keeps the original instruction instead of
+forcing it into an application schema. `OpenAIGeneralPlanner` is a whole-plan
+System-2 planner: initially it receives the goal and compact Semantic Scene
+Graph and returns the complete ordered sequence of semantic `click` and `type`
+steps plus explicit completion evidence. It is called again only for an
+execution exception, with the remaining plan and recent evidence.
+
+`GeneralPlanValidator` is a local safety boundary. It rejects invented entity
+IDs, disabled targets, text not explicitly present in the user's goal,
+actions without observable postconditions, postconditions already true before
+acting, and completion claims whose evidence is not true in the current graph.
+Rejected proposals can be returned to the planner once for correction. Hover,
+scroll, wait, coordinates, action monitoring, and anchor learning stay outside
+the planner in their existing architectural layers.
+
+Each step separates a stable canonical `semantic_id` (the visual-anchor cache
+key) from its human description and current observed label. The coordinator
+resets bounded execution history per episode and reports accepted, rejected,
+and epistemic attempts for possible exception replanning. No application name
+or workflow is encoded in this path.
+
+### Deterministic invoice planner baseline
 
 The planner boundary is now explicit. `Goal` describes the desired outcome,
 `Plan` contains remaining semantic work, and every `PlanStep` contains an
@@ -321,7 +425,8 @@ The planner boundary is now explicit. `Goal` describes the desired outcome,
 Conditions are executable queries over the current `SemanticSceneGraph`, not
 free-form prompt text.
 
-`InvoicePlanner` consumes the current graph and the `invoice_saved` goal. It:
+`InvoicePlanner` remains as a controlled deterministic baseline. It consumes
+the current graph and the `invoice_saved` goal and:
 
 - omits fields whose graph `value` already matches the goal;
 - addresses controls relative to `invoice-form`, without coordinates;

@@ -196,7 +196,7 @@ blocker is inhibited from entering the fast path and is routed to the
 supervisor. The world model is deliberately planner-ready, not a hidden
 planner. The explicit goal, planning, and execution layers are described below.
 
-## Goal and deterministic planning model
+## Goal and application-independent planning model
 
 The deliberative layer now has explicit, domain-neutral planning contracts:
 `Goal`, `EntityQuery`, `Condition`, `PlanStep`, and `Plan`. An `EntityQuery`
@@ -211,22 +211,35 @@ enabled state, modal blocking, property equality, and semantic status text.
 This makes the plan auditable and prepares the execution monitor to distinguish
 grounding failure from failed state transition.
 
-`InvoicePlanner` is deliberately deterministic. Given `INVOICE_GOAL` and the
-current `SemanticSceneGraph`, it omits already-satisfied fields and produces
-the remaining entry steps plus submission. Field steps require the form and
-target to exist, the control to be enabled and unblocked, and expect the field
-value as their postcondition. Submission requires all field values and expects
-both the application completion flag and `Invoice saved` status.
+The main path no longer requires an application schema. A
+`NaturalLanguageGoalInterpreter` preserves the user's exact instruction, and
+`OpenAIGeneralPlanner` consumes that goal together with the current graph and
+bounded execution evidence. It proposes a complete ordered sequence of
+semantic `click` and `type` steps, or claims completion with explicit graph
+conditions. Each step has a canonical semantic identity that remains stable
+when the observed label or runtime element ID drifts.
 
-The planner does not return pixels and does not call a VLM. Grounding remains
-in the Reflex/Supervisor layers. The legacy `INVOICE_TASK` path remains for
-regression compatibility.
+The model output crosses a local `GeneralPlanValidator`. The validator rejects
+invented entity IDs, disabled targets, typed values absent from the authorized
+goal, actions without observable postconditions, postconditions already true
+before execution, and unsupported completion claims. Rejected proposals may
+be corrected once, but cannot reach the controller. The high-level planner
+never returns pixels, hover, scroll, or wait; grounding and active perception
+remain independent architectural layers.
+
+`InvoicePlanner` remains only as a deterministic experimental baseline. Given
+`INVOICE_GOAL`, it omits already-satisfied fields and produces the remaining
+entry steps plus submission. The legacy `INVOICE_TASK` path also remains for
+regression compatibility. A real-browser integration test completes the same
+fixture through the general planner without importing either invoice-specific
+component.
 
 ## Execution coordinator and state-transition verification
 
 `ExecutionCoordinator` implements the closed control loop between planning and
-the existing hybrid controller. It executes only the current plan's first
-step. Preconditions are evaluated against the current graph before grounding.
+the existing hybrid controller. It stores the initial whole plan and executes
+its current first step. Preconditions are evaluated against the latest graph
+before grounding.
 If they fail, the supervisor may dismiss a blocker or wait for asynchronous UI
 state without incorrectly advancing the plan.
 
@@ -252,18 +265,40 @@ an explicit loading state causes wait/re-observe. Modal blockers inhibit this
 local policy and remain a supervisor responsibility.
 
 Epistemic actions never advance the plan or modify visual anchors. Their new
-observation is analyzed and replanned against the same semantic step.
+observation is analyzed against the same stored semantic step.
 `information_gain_observed` records whether command delivery produced a visible
 change, independently of the still-unsatisfied business postcondition. The
 attempt budget prevents unproductive hover, scroll, or wait loops and restores
 the VLM fallback when uncertainty remains.
 
-Finally, the planner is called again on every new graph. This receding-horizon
-behavior makes already-satisfied steps disappear and prevents later actions
-from being executed against stale state. The resulting trace records plan
+After a verified transition, the coordinator advances the stored plan locally;
+it does not spend another System-2 call. The planner is called again only after
+repeated execution failure or when all planned steps finish without satisfying
+the declared goal conditions. The coordinator feeds accepted, rejected, and
+epistemic evidence into that exception context and resets bounded history at
+each episode. Preconditions and postconditions still prevent later actions
+from being accepted against stale state. The resulting trace records plan
 revision, precondition status, controller path, command delivery, target and
 screen change scores, semantic effect, monitor sampling and latency, failure
 category, and decision latency for every attempt.
+
+## Batch invoice orchestration
+
+Batch processing is implemented above the general execution architecture,
+rather than inside perception or grounding. A validated CSV row becomes an
+independent invoice `Goal`, `InvoicePlanner` creates one complete semantic plan
+for it, and `ExecutionCoordinator` verifies every transition. The browser task
+is reset between rows, while the controller and visual-anchor cache remain
+alive for the entire batch. This preserves task isolation while amortizing
+grounding across repeated workflows.
+
+The batch boundary validates all rows before UI mutation, rejects duplicate
+vendor/invoice-number pairs, and records a per-row result so one runtime
+failure need not discard later work. Batch success rate, per-invoice wall-clock
+latency, fallback calls, and warm-anchor versions are available as experimental
+measurements. This domain adapter supplies structured business data; it does
+not change the reusable hierarchy, scene graph, monitor, or reflex/supervisor
+layers.
 
 The in-memory cache persists across episodes when the same agent instance is
 reused, and can now be explicitly saved and restored across processes. Episode

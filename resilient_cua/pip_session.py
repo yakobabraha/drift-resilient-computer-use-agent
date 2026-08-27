@@ -10,6 +10,7 @@ it.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -62,6 +63,54 @@ def _rect(raw: Any) -> Rect | None:
     return None
 
 
+_UIA_ROLE_MAP = {
+    "button": "button",
+    "checkbox": "checkbox",
+    "combobox": "combobox",
+    "dataitem": "row",
+    "datagrid": "table",
+    "document": "textbox",
+    "edit": "textbox",
+    "group": "group",
+    "header": "group",
+    "headeritem": "columnheader",
+    "hyperlink": "link",
+    "list": "list",
+    "listitem": "option",
+    "menu": "menu",
+    "menuitem": "menuitem",
+    "pane": "group",
+    "progressbar": "status",
+    "radiobutton": "radio",
+    "scrollbar": "scrollbar",
+    "slider": "slider",
+    "spinner": "spinbutton",
+    "splitbutton": "button",
+    "statusbar": "status",
+    "tab": "tablist",
+    "tabitem": "tab",
+    "table": "table",
+    "text": "text",
+    "toolbar": "toolbar",
+    "tree": "tree",
+    "treeitem": "treeitem",
+    "window": "dialog",
+}
+
+
+def _uia_role(raw: Any) -> str:
+    compact = re.sub(r"[^a-z0-9]+", "", str(raw or "control").casefold())
+    return _UIA_ROLE_MAP.get(compact, compact or "control")
+
+
+def _attribute_text(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return None
+
+
 def _flatten_ui_tree(path: str | None) -> tuple[DOMNode, ...]:
     if not path:
         return ()
@@ -70,19 +119,57 @@ def _flatten_ui_tree(path: str | None) -> tuple[DOMNode, ...]:
         return ()
     root = json.loads(tree_path.read_text(encoding="utf-8"))
     nodes: list[DOMNode] = []
+    used_ids: dict[str, int] = {}
 
-    def visit(node: Any, index: list[int]) -> None:
+    def visit(node: Any, index: list[int], parent_id: str | None = None) -> None:
         if not isinstance(node, dict):
             return
+        index[0] += 1
+        raw_id = str(
+            node.get("id")
+            or node.get("automation_id")
+            or f"uia-{index[0]}"
+        )
+        occurrence = used_ids.get(raw_id, 0) + 1
+        used_ids[raw_id] = occurrence
+        node_id = raw_id if occurrence == 1 else f"{raw_id}#{occurrence}"
         bounds = _rect(node.get("rectangle") or node.get("bounds"))
+        effective_parent = parent_id
         if bounds is not None and bounds.width and bounds.height:
-            node_id = str(node.get("id") or node.get("automation_id") or f"uia-{index[0]}")
-            role = str(node.get("control_type") or node.get("role") or "control").lower()
+            control_type = node.get("control_type") or node.get("role") or "control"
+            role = _uia_role(control_type)
             name = str(node.get("name") or node.get("control_text") or "")
-            nodes.append(DOMNode(node_id, role, role, name, bounds))
-            index[0] += 1
+            attributes: dict[str, str] = {}
+            for key, value in node.items():
+                if key in {"children", "rectangle", "bounds", "name"}:
+                    continue
+                rendered = _attribute_text(value)
+                if rendered is not None:
+                    attributes[str(key)] = rendered
+            if "value" not in attributes:
+                for key in ("legacy_value", "display_value", "text"):
+                    rendered = _attribute_text(node.get(key))
+                    if rendered is not None:
+                        attributes["value"] = rendered
+                        break
+            enabled = bool(node.get("is_enabled", node.get("enabled", True)))
+            visible = not bool(node.get("is_offscreen", False))
+            nodes.append(
+                DOMNode(
+                    node_id,
+                    str(control_type).casefold(),
+                    role,
+                    name,
+                    bounds,
+                    visible=visible,
+                    enabled=enabled,
+                    attributes=attributes,
+                    parent_id=parent_id,
+                )
+            )
+            effective_parent = node_id
         for child in node.get("children", ()) or ():
-            visit(child, index)
+            visit(child, index, effective_parent)
 
     visit(root, [0])
     return tuple(nodes)

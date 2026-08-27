@@ -242,7 +242,7 @@ class OpenAIVisionReasoner:
         if decision is None:
             return Action(
                 ActionType.FAIL,
-                step.target,
+                step.stable_target,
                 rationale="vlm-refused-or-returned-no-decision",
             )
         if not isinstance(decision, VisionDecision):
@@ -254,7 +254,7 @@ class OpenAIVisionReasoner:
             if decision.advances_task:
                 return Action(
                     ActionType.FAIL,
-                    step.target,
+                    step.stable_target,
                     rationale="vlm-scroll-cannot-advance-task",
                 )
             delta_y = decision.scroll_delta_y or 520
@@ -267,7 +267,7 @@ class OpenAIVisionReasoner:
         if decision.action == "fail":
             return Action(
                 ActionType.FAIL,
-                step.target,
+                step.stable_target,
                 rationale=f"vlm: {decision.rationale}",
             )
 
@@ -277,7 +277,7 @@ class OpenAIVisionReasoner:
         if point is None:
             return Action(
                 ActionType.FAIL,
-                step.target,
+                step.stable_target,
                 rationale="vlm-selected-invalid-or-missing-target",
             )
 
@@ -285,21 +285,21 @@ class OpenAIVisionReasoner:
         if kind == ActionType.HOVER and decision.advances_task:
             return Action(
                 ActionType.FAIL,
-                step.target,
+                step.stable_target,
                 rationale="vlm-hover-cannot-advance-task",
             )
         if decision.advances_task and kind != step.action:
             return Action(
                 ActionType.FAIL,
-                step.target,
+                step.stable_target,
                 rationale="vlm-action-does-not-match-task-step",
             )
         observed_name = decision.observed_name or node_name
-        target_id = step.target if decision.advances_task else observed_name
+        target_id = step.stable_target if decision.advances_task else observed_name
         grounding_repair = None
         if decision.advances_task and grounding_bounds is not None:
             grounding_repair = GroundingRepair(
-                semantic_target=step.target,
+                semantic_target=step.stable_target,
                 observed_target=observed_name,
                 bounds=grounding_bounds,
                 confidence=decision.confidence,
@@ -331,17 +331,21 @@ class OracleVLM:
                     popup.center,
                     rationale="vlm-popup-recovery",
                 )
-        bounds = truth.get(step.target)
+        bounds = truth.get(step.target) or truth.get(step.stable_target)
         if bounds is None:
-            return Action(ActionType.FAIL, step.target, rationale="vlm-target-not-found")
+            return Action(
+                ActionType.FAIL,
+                step.stable_target,
+                rationale="vlm-target-not-found",
+            )
         return Action(
             kind=step.action,
-            target_id=step.target,
+            target_id=step.stable_target,
             point=bounds.center,
             text=step.value,
             rationale="vlm-deliberation",
             grounding_repair=GroundingRepair(
-                semantic_target=step.target,
+                semantic_target=step.stable_target,
                 observed_target=step.target,
                 bounds=bounds,
                 confidence=1.0,

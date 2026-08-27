@@ -19,6 +19,14 @@ from .affordance_integration import (
     TesseractOCRSensor,
 )
 from .agent import ActionDecision, HierarchicalHybridAgent, PureVLMPolicy
+from .batch_invoice import (
+    InvoiceBatchEntryResult,
+    InvoiceBatchInputError,
+    InvoiceBatchItem,
+    InvoiceBatchProcessor,
+    InvoiceBatchResult,
+    load_invoice_csv,
+)
 from .config import AgentConfig
 from .execution import (
     ExecutionCoordinator,
@@ -33,6 +41,16 @@ from .goal_interpreter import (
     OpenAIInvoiceGoalInterpreter,
     RuleBasedInvoiceGoalInterpreter,
 )
+from .general_planner import (
+    GeneralPlanDecision,
+    GeneralPlanStepSpec,
+    GeneralPlannerConfig,
+    GeneralPlanningError,
+    GeneralPlanValidator,
+    NaturalLanguageGoalInterpreter,
+    OpenAIGeneralPlanner,
+    PlannerConditionSpec,
+)
 from .hierarchy import HierarchyNodeKind, UIHierarchy, VisualHierarchySynthesizer
 from .invoice_planner import InvoicePlanner
 from .models import Action, ActionType, GroundingRepair, Rect, Task
@@ -42,6 +60,14 @@ from .scene_graph import SemanticSceneGraph, SemanticSceneGraphBuilder
 from .world_model import StructuralMediator, StructuralWorldModel
 
 __all__ = [
+    "GeneralPlanDecision",
+    "GeneralPlanStepSpec",
+    "GeneralPlannerConfig",
+    "GeneralPlanningError",
+    "GeneralPlanValidator",
+    "NaturalLanguageGoalInterpreter",
+    "OpenAIGeneralPlanner",
+    "PlannerConditionSpec",
     "Action",
     "ActionDecision",
     "ActionEvidence",
@@ -53,6 +79,11 @@ __all__ = [
     "ActionType",
     "AffordanceIntegrationResult",
     "AgentConfig",
+    "InvoiceBatchEntryResult",
+    "InvoiceBatchInputError",
+    "InvoiceBatchItem",
+    "InvoiceBatchProcessor",
+    "InvoiceBatchResult",
     "EdgeBasedUIObjectDetector",
     "HierarchicalHybridAgent",
     "HierarchyNodeKind",
@@ -92,4 +123,5 @@ __all__ = [
     "TesseractOCRSensor",
     "UIHierarchy",
     "VisualHierarchySynthesizer",
+    "load_invoice_csv",
 ]

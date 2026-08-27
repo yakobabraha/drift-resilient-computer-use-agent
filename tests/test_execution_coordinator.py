@@ -100,7 +100,7 @@ def test_coordinator_executes_and_verifies_each_planned_step() -> None:
 
     assert result.success
     assert result.final_plan.complete
-    assert result.plans_created == 6
+    assert result.plans_created == 1
     assert [trace.plan_step_id for trace in result.traces] == [
         "enter-vendor",
         "enter-invoice-number",
@@ -116,6 +116,7 @@ def test_coordinator_executes_and_verifies_each_planned_step() -> None:
     assert all(trace.semantic_effect_observed for trace in result.traces)
     assert all(trace.accepted for trace in result.traces)
     assert all(trace.path == "fast_path" for trace in result.traces)
+    assert all(trace.plan_revision == 1 for trace in result.traces)
     assert result.as_episode_result().success
 
 
@@ -147,7 +148,7 @@ def test_scene_graph_grounding_survives_label_drift() -> None:
     assert vendor.accepted
 
 
-def test_failed_precondition_invokes_supervisor_then_replans() -> None:
+def test_popup_invokes_supervisor_without_discarding_stored_plan() -> None:
     environment = _environment("popup")
     try:
         result = _coordinator().run(
@@ -170,6 +171,8 @@ def test_failed_precondition_invokes_supervisor_then_replans() -> None:
     assert recovery.path == "deliberate"
     assert result.traces[1].plan_step_id == "enter-vendor"
     assert result.traces[1].accepted
+    assert result.plans_created == 1
+    assert all(trace.plan_revision == 1 for trace in result.traces)
 
 
 def test_reported_action_success_is_rejected_when_postcondition_fails() -> None:
@@ -206,9 +209,10 @@ def test_reported_action_success_is_rejected_when_postcondition_fails() -> None:
     assert repaired.plan_step_id == rejected.plan_step_id == "enter-vendor"
     assert repaired.path == "recover"
     assert repaired.accepted
+    assert result.plans_created == 1
 
 
-def test_async_absence_causes_wait_and_replanning() -> None:
+def test_async_absence_causes_wait_and_exception_replanning() -> None:
     environment = _environment("async")
     try:
         result = _coordinator(max_steps=24).run(

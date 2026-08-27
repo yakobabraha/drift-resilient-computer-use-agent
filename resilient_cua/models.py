@@ -77,6 +77,13 @@ class TaskStep:
     target: str
     action: ActionType
     value: str | None = None
+    # Stable planner identity used as the visual-anchor key. ``target`` stays
+    # human-readable for VLM grounding and legacy tasks.
+    anchor_id: str | None = None
+
+    @property
+    def stable_target(self) -> str:
+        return self.anchor_id or self.target
 
 
 @dataclass(frozen=True)

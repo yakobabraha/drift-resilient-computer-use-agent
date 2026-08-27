@@ -164,7 +164,7 @@ class HierarchicalHybridAgent:
         """
         fused = grounding or self.perception.resolve(
             observation,
-            step.target,
+            step.stable_target,
             observed_target=observed_target,
         )
         reflex_blocked = self._blocked_by_world_model(fused.bounds)
@@ -176,7 +176,7 @@ class HierarchicalHybridAgent:
         ):
             action = Action(
                 step.action,
-                step.target,
+                step.stable_target,
                 fused.bounds.center,
                 step.value,
                 rationale=fused.reason,
@@ -259,10 +259,10 @@ class HierarchicalHybridAgent:
                 )
             )
             if success:
-                if action.target_id == step.target:
+                if action.target_id == step.stable_target:
                     truth = dict(observation.metadata.get("ground_truth", {}))
                     self.learn_verified_action(
-                        step.target,
+                        step.stable_target,
                         observation,
                         action,
                         truth.get(step.target, decision.bounds),
@@ -273,7 +273,7 @@ class HierarchicalHybridAgent:
                 # A false-positive fast action immediately invalidates its
                 # effective confidence and delegates recovery to the reasoner.
                 self.perception.anchors.invalidate(
-                    step.target,
+                    step.stable_target,
                     "fast-action-failed",
                 )
                 recovery, recovery_latency = self._deliberate(observation, step)
@@ -291,10 +291,10 @@ class HierarchicalHybridAgent:
                         recovery_latency,
                     )
                 )
-                if recovery_success and recovery.target_id == step.target:
+                if recovery_success and recovery.target_id == step.stable_target:
                     truth = dict(observation.metadata.get("ground_truth", {}))
                     self.learn_verified_action(
-                        step.target,
+                        step.stable_target,
                         observation,
                         recovery,
                         truth.get(step.target, decision.bounds),
@@ -339,7 +339,7 @@ class PureVLMPolicy:
                     latency,
                 )
             )
-            if success and action.target_id == step.target:
+            if success and action.target_id == step.stable_target:
                 cursor += 1
             observation = environment.observe()
         return EpisodeResult(task.name, environment.is_complete(), tuple(traces))

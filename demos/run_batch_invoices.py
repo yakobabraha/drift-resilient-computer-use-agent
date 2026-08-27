@@ -1,0 +1,163 @@
+"""Process a CSV batch through one warm hybrid controller."""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from resilient_cua.agent import HierarchicalHybridAgent
+from resilient_cua.batch_invoice import (
+    InvoiceBatchInputError,
+    InvoiceBatchItem,
+    InvoiceBatchProcessor,
+    load_invoice_csv,
+)
+from resilient_cua.config import AgentConfig
+from resilient_cua.execution import ExecutionCoordinator, PlanExecutionTrace
+from resilient_cua.invoice_planner import InvoicePlanner
+from resilient_cua.invoice_workflow import (
+    make_invoice_environment,
+    unsupported_bootstrap_drifts,
+)
+from resilient_cua.planning import Plan
+from resilient_cua.reasoning import OpenAIVisionReasoner
+
+
+class BatchConsoleObserver:
+    def __init__(self, item: InvoiceBatchItem) -> None:
+        self.item = item
+
+    def plan_created(self, revision: int, plan: Plan) -> None:
+        steps = " -> ".join(step.step_id for step in plan.steps) or "complete"
+        print(f"  plan {revision}: {steps}", flush=True)
+
+    def attempt_completed(self, trace: PlanExecutionTrace) -> None:
+        state = "verified" if trace.accepted else "not verified"
+        anchor = (
+            f"anchor=v{trace.anchor_version}"
+            if trace.anchor_version is not None
+            else "anchor=unchanged"
+        )
+        print(
+            f"    {trace.plan_step_id}: {trace.path}, {state}, "
+            f"grounding={trace.action.rationale or 'n/a'}, {anchor}",
+            flush=True,
+        )
+
+
+def _parser() -> argparse.ArgumentParser:
+    root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(
+        description="Process a validated CSV invoice batch with one warm CUA."
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=root / "demos" / "sample_invoices.csv",
+    )
+    parser.add_argument("--drift", default="relocation,style")
+    parser.add_argument("--intensity", type=int, choices=(1, 2, 3), default=2)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--vary-seed", action="store_true")
+    parser.add_argument("--threshold", type=float, default=None)
+    parser.add_argument(
+        "--model",
+        default=os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6"),
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Use structural bootstrap and make no API calls.",
+    )
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Stop instead of recording and continuing after a row-level exception.",
+    )
+    return parser
+
+
+def main() -> int:
+    parser = _parser()
+    args = parser.parse_args()
+    unsupported = unsupported_bootstrap_drifts(args.drift)
+    if args.offline and unsupported:
+        parser.error(
+            "offline mode cannot recover these drift modes: "
+            + ", ".join(sorted(unsupported))
+        )
+
+    root = Path(__file__).resolve().parents[1]
+    load_dotenv(root / ".env")
+    if not args.offline and not os.getenv("OPENAI_API_KEY"):
+        parser.error("OPENAI_API_KEY is missing; add it to .env or use --offline")
+    try:
+        items = load_invoice_csv(args.input)
+    except InvoiceBatchInputError as exc:
+        parser.error(str(exc))
+
+    reasoner = None if args.offline else OpenAIVisionReasoner(model=args.model)
+    threshold = args.threshold
+    if threshold is None:
+        threshold = 0.25 if args.offline else 0.72
+    controller = HierarchicalHybridAgent(
+        AgentConfig(confidence_threshold=threshold),
+        reasoner=reasoner,
+    )
+    coordinator = ExecutionCoordinator(InvoicePlanner(), controller)
+    processor = InvoiceBatchProcessor(
+        coordinator,
+        continue_on_error=not args.fail_fast,
+    )
+    environment = make_invoice_environment(
+        root / "demos" / "invoice_app.html",
+        drift=args.drift,
+        intensity=args.intensity,
+        headless=args.headless,
+    )
+
+    print(f"Batch: {args.input.resolve()}")
+    print(f"Invoices: {len(items)}")
+    print(f"Drift: {args.drift}")
+    print(f"Threshold tau: {threshold:.2f}")
+    print(
+        "Mode:",
+        "offline structural bootstrap" if args.offline else "OpenAI recovery",
+    )
+
+    try:
+        result = processor.process(
+            environment,
+            items,
+            seed=args.seed,
+            vary_seed=args.vary_seed,
+            observer_factory=lambda item: BatchConsoleObserver(item),
+        )
+    finally:
+        environment.close()
+
+    print("\n--- Batch summary ---")
+    for entry in result.entries:
+        status = "SUCCESS" if entry.success else "FAILED"
+        detail = f" | {entry.error}" if entry.error else ""
+        print(
+            f"{entry.item.position}. {entry.item.invoice_number}: {status} "
+            f"({entry.wall_clock_ms:.0f} ms){detail}"
+        )
+    print(f"Succeeded: {result.succeeded}/{result.total}")
+    print(f"Failed: {result.failed}/{result.total}")
+    print(f"Total wall-clock time: {result.wall_clock_ms:.0f} ms")
+    if isinstance(reasoner, OpenAIVisionReasoner):
+        print(
+            f"VLM recovery calls: {reasoner.calls} "
+            f"(input tokens={reasoner.input_tokens}, output tokens={reasoner.output_tokens})"
+        )
+    return 0 if result.success else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -111,12 +111,11 @@ class ExecutionObserver(Protocol):
 
 
 class ExecutionCoordinator:
-    """Connect planning, grounding, acting, verification and replanning.
+    """Execute a stored semantic plan and replan only on exceptions.
 
-    The coordinator executes only the first step of each plan.  It then takes
-    a fresh observation, rebuilds the Semantic Scene Graph, verifies the
-    step's postconditions, and asks the planner for a new plan.  Consequently,
-    stale multi-step plans are never executed open loop.
+    Every action remains closed-loop: the coordinator re-observes, rebuilds
+    the graph, and verifies postconditions. Successful verification advances
+    the stored plan locally; it does not invoke the high-cost planner again.
     """
 
     def __init__(
@@ -125,19 +124,35 @@ class ExecutionCoordinator:
         controller: HierarchicalHybridAgent | None = None,
         action_monitor: ActionMonitor | None = None,
         active_perception: ActivePerceptionPolicy | None = None,
+        replan_after_failures: int = 2,
     ) -> None:
+        if replan_after_failures < 1:
+            raise ValueError("replan_after_failures must be positive")
         self.planner = planner
         self.controller = controller or HierarchicalHybridAgent()
         self.action_monitor = action_monitor or ActionMonitor()
         self.active_perception = active_perception or ActivePerceptionPolicy()
+        self.replan_after_failures = replan_after_failures
         self.world_model: StructuralWorldModel | None = None
 
     @staticmethod
     def _controller_step(step: PlanStep) -> TaskStep:
         return TaskStep(
-            target=step.target.semantic_name,
+            target=step.target.display_name,
             action=step.action,
             value=step.value,
+            anchor_id=step.target.semantic_name,
+        )
+
+    @staticmethod
+    def _step_key(step: PlanStep) -> str:
+        """Stable identity across exception-driven planner revisions."""
+        return "|".join(
+            (
+                step.action.value,
+                step.target.semantic_name,
+                step.value or "",
+            )
         )
 
     def _analyze(self, observation: Observation) -> StructuralWorldModel:
@@ -164,28 +179,33 @@ class ExecutionCoordinator:
         reset_task = bootstrap_task or Task(goal.name, ())
         observation = environment.reset(reset_task, seed)
         world = self._analyze(observation)
+        start_episode = getattr(self.planner, "start_episode", None)
+        if callable(start_episode):
+            start_episode(goal)
         plan = self.planner.create_plan(goal, world.scene_graph)
         plans_created = 1
         if observer is not None:
             observer.plan_created(plans_created, plan)
         traces: list[PlanExecutionTrace] = []
-        recovery_step_id: str | None = None
+        recovery_step_key: str | None = None
         active_attempts: dict[str, int] = {}
+        failed_attempts: dict[str, int] = {}
 
-        while not plan.complete and len(traces) < self.controller.config.max_steps:
+        while plan.steps and len(traces) < self.controller.config.max_steps:
             step = plan.steps[0]
+            step_key = self._step_key(step)
             graph = world.scene_graph
             preconditions_satisfied = step.preconditions_satisfied(graph)
             resolved = step.target.resolve(graph)
             observed_target = resolved[0].name if resolved else None
 
             recovering = (
-                preconditions_satisfied and recovery_step_id == step.step_id
+                preconditions_satisfied and recovery_step_key == step_key
             )
             controller_step = self._controller_step(step)
             grounding = self.controller.perception.resolve(
                 observation,
-                controller_step.target,
+                controller_step.stable_target,
                 observed_target=observed_target,
             )
             blocked = any(
@@ -198,11 +218,11 @@ class ExecutionCoordinator:
                     controller_step,
                     grounding,
                     observed_target=observed_target,
-                    attempt=active_attempts.get(step.step_id, 0),
+                    attempt=active_attempts.get(step_key, 0),
                     blocked=blocked,
                 )
             if active_decision is not None:
-                active_attempts[step.step_id] = active_decision.attempt
+                active_attempts[step_key] = active_decision.attempt
                 decision = ActionDecision(
                     action=active_decision.action,
                     confidence=grounding.confidence,
@@ -279,13 +299,14 @@ class ExecutionCoordinator:
                 if learned is not None:
                     anchor_updated = True
                     anchor_version = learned.version
-                recovery_step_id = None
-                active_attempts.pop(step.step_id, None)
+                recovery_step_key = None
+                active_attempts.pop(step_key, None)
+                failed_attempts.pop(step_key, None)
             elif decision.epistemic:
                 # Epistemic actions deliberately do not advance the plan,
                 # invalidate anchors, or force recovery. Their new observation
-                # is replanned and the bounded policy may inspect once more.
-                recovery_step_id = None
+                # is integrated and the bounded policy may inspect once more.
+                recovery_step_key = None
             elif preconditions_satisfied:
                 # A low-level API may report success even though the semantic
                 # effect did not occur.  Force the supervisor on the next
@@ -295,7 +316,7 @@ class ExecutionCoordinator:
                         step.target.semantic_name,
                         evidence.failure_category or "action-monitor-rejected",
                     )
-                recovery_step_id = step.step_id
+                recovery_step_key = step_key
 
             trace = PlanExecutionTrace(
                 attempt=len(traces) + 1,
@@ -329,17 +350,53 @@ class ExecutionCoordinator:
             traces.append(trace)
             if observer is not None:
                 observer.attempt_completed(trace)
+            observe_outcome = getattr(self.planner, "observe_outcome", None)
+            if callable(observe_outcome):
+                observe_outcome(trace)
 
             observation = next_observation
             world = next_world
-            plan = self.planner.create_plan(goal, world.scene_graph)
-            plans_created += 1
-            if observer is not None:
-                observer.plan_created(plans_created, plan)
+            if accepted:
+                plan = plan.advance()
+                if plan.complete and not plan.goal_satisfied(world.scene_graph):
+                    replan = getattr(self.planner, "replan", None)
+                    if callable(replan):
+                        plan = replan(
+                            goal,
+                            world.scene_graph,
+                            plan,
+                            "final-goal-evidence-missing",
+                        )
+                    else:
+                        plan = self.planner.create_plan(goal, world.scene_graph)
+                    plans_created += 1
+                    if observer is not None:
+                        observer.plan_created(plans_created, plan)
+            elif not decision.epistemic:
+                task_attempt = (
+                    decision.action.target_id == step.target.semantic_name
+                    and decision.action.kind == step.action
+                )
+                stalled = not evidence.visual_response_observed
+                if task_attempt or stalled:
+                    failed_attempts[step_key] = failed_attempts.get(step_key, 0) + 1
+                if failed_attempts.get(step_key, 0) >= self.replan_after_failures:
+                    reason = evidence.failure_category or "repeated-execution-failure"
+                    replan = getattr(self.planner, "replan", None)
+                    if callable(replan):
+                        plan = replan(goal, world.scene_graph, plan, reason)
+                    else:
+                        plan = self.planner.create_plan(goal, world.scene_graph)
+                    plans_created += 1
+                    recovery_step_key = None
+                    failed_attempts.clear()
+                    active_attempts.clear()
+                    if observer is not None:
+                        observer.plan_created(plans_created, plan)
 
         return PlanExecutionResult(
             goal=goal,
-            success=plan.complete,
+            success=plan.goal_satisfied(world.scene_graph),
             plans_created=plans_created,
             final_plan=plan,
             traces=tuple(traces),

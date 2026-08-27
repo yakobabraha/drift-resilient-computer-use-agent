@@ -22,11 +22,15 @@ class Goal:
 
     name: str
     parameters: Mapping[str, str] = field(default_factory=dict)
+    # The original instruction is preserved for general planners. Domain
+    # planners may leave it empty and continue to use validated parameters.
+    instruction: str = ""
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("goal name must not be empty")
         object.__setattr__(self, "parameters", dict(self.parameters))
+        object.__setattr__(self, "instruction", self.instruction.strip())
 
 
 @dataclass(frozen=True)
@@ -47,11 +51,18 @@ class EntityQuery:
     within: str | None = None
     enabled: bool | None = None
     properties: Mapping[str, str] = field(default_factory=dict)
+    # Human-readable intent may differ from the canonical semantic identity
+    # used for anchors (for example ``invoice.vendor`` vs ``Vendor``).
+    description: str | None = None
 
     def __post_init__(self) -> None:
         if not self.semantic_name.strip():
             raise ValueError("entity query semantic_name must not be empty")
         object.__setattr__(self, "properties", dict(self.properties))
+
+    @property
+    def display_name(self) -> str:
+        return self.description or self.semantic_name
 
     def resolve(self, graph: SemanticSceneGraph) -> tuple[SceneEntity, ...]:
         return graph.find(
@@ -125,12 +136,16 @@ class PlanStep:
     value: str | None = None
     preconditions: tuple[Condition, ...] = ()
     postconditions: tuple[Condition, ...] = ()
+    rationale: str = ""
+    planner_confidence: float = 1.0
 
     def __post_init__(self) -> None:
         if not self.step_id.strip():
             raise ValueError("plan step_id must not be empty")
         if self.action == ActionType.TYPE and self.value is None:
             raise ValueError("TYPE plan steps require a value")
+        if not 0.0 <= self.planner_confidence <= 1.0:
+            raise ValueError("planner_confidence must be in [0, 1]")
 
     def preconditions_satisfied(self, graph: SemanticSceneGraph) -> bool:
         return all(condition.evaluate(graph) for condition in self.preconditions)
@@ -146,10 +161,28 @@ class Plan:
     goal: Goal
     steps: tuple[PlanStep, ...]
     planner_name: str
+    goal_conditions: tuple[Condition, ...] = ()
 
     @property
     def complete(self) -> bool:
         return not self.steps
+
+    def goal_satisfied(self, graph: SemanticSceneGraph) -> bool:
+        if self.steps:
+            return False
+        return not self.goal_conditions or all(
+            condition.evaluate(graph) for condition in self.goal_conditions
+        )
+
+    def advance(self) -> "Plan":
+        if not self.steps:
+            return self
+        return Plan(
+            self.goal,
+            self.steps[1:],
+            self.planner_name,
+            self.goal_conditions,
+        )
 
 
 class Planner(Protocol):

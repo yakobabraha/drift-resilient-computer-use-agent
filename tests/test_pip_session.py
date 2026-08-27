@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from resilient_cua.models import Action, ActionType, Rect
-from resilient_cua.pip_session import PipDesktopEnvironment, _rect
+from resilient_cua.pip_session import PipDesktopEnvironment, _flatten_ui_tree, _rect
 
 
 def test_rect_accepts_ltrb_mapping() -> None:
@@ -17,6 +19,44 @@ def test_rect_accepts_xywh_mapping() -> None:
 def test_click_action_shape_is_supported() -> None:
     action = Action(ActionType.CLICK, "submit", (10, 12))
     assert action.point == (10, 12)
+
+
+def test_uia_tree_is_normalized_without_application_specific_rules(
+    tmp_path: Path,
+) -> None:
+    tree = {
+        "id": "window",
+        "name": "Northwind",
+        "control_type": "Window",
+        "rectangle": {"left": 0, "top": 0, "right": 500, "bottom": 400},
+        "children": [
+            {
+                "id": "field",
+                "name": "Customer",
+                "control_type": "Edit",
+                "rectangle": {"left": 20, "top": 30, "right": 220, "bottom": 60},
+                "is_enabled": True,
+                "value": "Alfreds",
+            },
+            {
+                "id": "field",
+                "name": "Quantity",
+                "control_type": "Spinner",
+                "rectangle": {"left": 20, "top": 80, "right": 100, "bottom": 110},
+            },
+        ],
+    }
+    path = tmp_path / "uia.json"
+    path.write_text(json.dumps(tree), encoding="utf-8")
+
+    nodes = _flatten_ui_tree(str(path))
+
+    assert [node.node_id for node in nodes] == ["window", "field", "field#2"]
+    assert nodes[0].role == "dialog"
+    assert nodes[1].role == "textbox"
+    assert nodes[1].attributes["value"] == "Alfreds"
+    assert nodes[1].parent_id == "window"
+    assert nodes[2].role == "spinbutton"
 
 
 class _RecordingClient:

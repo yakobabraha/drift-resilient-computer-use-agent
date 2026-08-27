@@ -1,0 +1,5 @@
+vendor,invoice_number,amount,due_date
+ACME GmbH,INV-2026-0042,1499.00,2026-09-30
+Contoso Ltd,CONT-8841,275.50,2026-10-15
+Northwind Traders,NW-2026-117,830.00,2026-11-01
+Adventure Works,AW-5509,99.95,2026-11-20
