@@ -95,6 +95,48 @@ normal interactive PowerShell window:
 Real isolation requires a Windows Pro/Enterprise host and the additional setup
 documented in [docs/pip-session-integration.md](docs/pip-session-integration.md).
 
+## Microsoft Access Northwind experiment
+
+The real desktop adapter can now launch Microsoft Access on a disposable copy
+of the classic Northwind database, expose UI Automation controls to the same
+hierarchy/scene-graph pipeline, create an order through a bound form/subform,
+and verify the durable result independently through a read-only database query.
+
+```powershell
+.venv\Scripts\python.exe -m pip install -e ".[access,test]"
+.venv\Scripts\python.exe demos\run_general_access_agent.py
+```
+
+That runner gives `OpenAIGeneralPlanner` only the natural-language instruction
+and the current Semantic Scene Graph. It does not instantiate
+`NorthwindOrderPlanner`, pass a structured order request, or expose the private
+database state to the agent. Opaque Access input IDs are rejected, forcing
+label-and-context addressing. Durable database verification runs afterward as
+benchmark infrastructure.
+
+The deterministic comparison baseline remains available:
+
+```powershell
+.venv\Scripts\python.exe demos\run_access_northwind_order.py `
+  --customer-id ALFKI `
+  --product-id 1 `
+  --quantity 5
+```
+
+The source `demos\Northwind.MDB` is never modified. The agent converts it to a
+disposable `.accdb` working copy because current Access versions cannot create
+new form definitions in the legacy file format.
+The demo defaults to an unknown-interface mode: Access input names, automation
+IDs, and parent hints are hidden from the agent. Pixel-detected input frames
+are fused with UI Automation roles, and Gestalt grouping associates same-row
+labels with inputs before constructing field groups and indexed rows. The
+planner addresses semantic context paths such as "Product ID within row 1 of
+Order line," rejects ambiguous matches, and routes unresolved targets to the
+real OpenAI vision reasoner when `OPENAI_API_KEY` is configured. Use
+`--structural-only` or `--expose-control-identity` only for ablation runs.
+See [docs/access-northwind.md](docs/access-northwind.md) for the architecture,
+source-path behavior, safety boundary, and current scope.
+
 ## Real Playwright environment
 
 `PlaywrightEnvironment` connects the hierarchical hybrid agent to a real
@@ -240,6 +282,16 @@ Each item resets the task page but not the controller. Thus the first invoice
 teaches anchors and later invoices can report `visual-structural-fusion` and
 use the fast path. This is batch orchestration around the reusable agent, not
 invoice logic embedded in perception or grounding.
+
+The batch demo enables adaptive sensor scheduling for the DOM-rich Playwright
+environment and relies on ActionMonitor polling instead of a fixed browser
+delay. Anchor lookup first checks the last verified location directly and only
+runs vectorized regional matching when the layout actually moved. Full-screen
+visual reaction checks use a regular sample grid while retaining the exact
+target crop. On the included fixed-seed four-invoice batch, measured warm
+invoice wall-clock times were 867 ms, 866 ms, and 895 ms; timings depend on the
+host and browser. Use `--settle-ms` to add a conservative fixed delay for a
+slower remote application.
 
 ### Legacy static-task hybrid demo
 

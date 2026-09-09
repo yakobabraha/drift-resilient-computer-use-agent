@@ -35,6 +35,25 @@ class ArchitectureTests(unittest.TestCase):
         self.assertAlmostEqual(match.bounds.center[0], 49, delta=2)
         self.assertAlmostEqual(match.bounds.center[1], 34, delta=2)
 
+    def test_template_cache_checks_last_verified_location_before_search(self):
+        class DirectOnlyCache(AnchorCache):
+            @classmethod
+            def _match(cls, region, template):
+                raise AssertionError("regional search should not run")
+
+        cache = DirectOnlyCache(AgentConfig())
+        image = np.zeros((80, 100, 3), dtype=np.uint8)
+        image[20:35, 30:50] = 180
+        image[24:31, 37:41] = 255
+        expected = Rect(30, 20, 20, 15)
+        cache.learn("target", image, expected)
+
+        match = cache.locate("target", image.copy())
+
+        self.assertEqual(match.bounds, expected)
+        self.assertGreater(match.confidence, 0.99)
+        self.assertEqual(match.method, "cached-template-direct")
+
     def test_hybrid_recovers_from_popup(self):
         task = Task(
             "test",

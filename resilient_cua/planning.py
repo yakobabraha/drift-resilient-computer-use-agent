@@ -4,16 +4,41 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from enum import Enum
+from itertools import combinations
 from typing import Mapping, Protocol
 
 from .hierarchy import HierarchyNodeKind
 from .models import ActionType
 from .scene_graph import SceneEntity, SemanticSceneGraph
+from .semantic_grounding import (
+    ContextQuery,
+    DEFAULT_SEMANTIC_RESOLVER,
+    SemanticEntityMatch,
+)
 
 
 def _normalise(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+
+
+def parse_ui_number(text: str) -> Decimal | None:
+    """Parse common UI number/currency formats without depending on OS locale."""
+
+    candidate = re.sub(r"[^0-9,.-]+", "", text.strip())
+    if not candidate:
+        return None
+    if "," in candidate and "." in candidate:
+        decimal_mark = "," if candidate.rfind(",") > candidate.rfind(".") else "."
+        thousands_mark = "." if decimal_mark == "," else ","
+        candidate = candidate.replace(thousands_mark, "").replace(decimal_mark, ".")
+    elif "," in candidate:
+        candidate = candidate.replace(",", ".")
+    try:
+        return Decimal(candidate)
+    except InvalidOperation:
+        return None
 
 
 @dataclass(frozen=True)
@@ -51,6 +76,7 @@ class EntityQuery:
     within: str | None = None
     enabled: bool | None = None
     properties: Mapping[str, str] = field(default_factory=dict)
+    contexts: tuple[ContextQuery, ...] = ()
     # Human-readable intent may differ from the canonical semantic identity
     # used for anchors (for example ``invoice.vendor`` vs ``Vendor``).
     description: str | None = None
@@ -59,21 +85,119 @@ class EntityQuery:
         if not self.semantic_name.strip():
             raise ValueError("entity query semantic_name must not be empty")
         object.__setattr__(self, "properties", dict(self.properties))
+        object.__setattr__(self, "contexts", tuple(self.contexts))
 
     @property
     def display_name(self) -> str:
         return self.description or self.semantic_name
 
+    @property
+    def anchor_key(self) -> str:
+        context = "/".join(item.stable_key for item in self.contexts)
+        return "/".join(item for item in (context, self.semantic_name) if item)
+
     def resolve(self, graph: SemanticSceneGraph) -> tuple[SceneEntity, ...]:
-        return graph.find(
-            entity_id=self.entity_id,
+        return tuple(match.entity for match in self.resolve_matches(graph))
+
+    def resolve_matches(
+        self,
+        graph: SemanticSceneGraph,
+        *,
+        allow_relaxation: bool = True,
+    ) -> tuple[SemanticEntityMatch, ...]:
+        """Resolve exact constraints first, then use semantic graph evidence."""
+
+        if not self.contexts and (
+            self.entity_id is not None or self.observed_name is not None
+        ):
+            exact = graph.find(
+                entity_id=self.entity_id,
+                kind=self.kind,
+                role=self.role,
+                name=self.observed_name,
+                within=self.within,
+                enabled=self.enabled,
+                properties=self.properties,
+            )
+            if exact:
+                return tuple(
+                    SemanticEntityMatch(entity, 1.0, "exact-query", entity.name)
+                    for entity in exact
+                )
+            if self.entity_id is not None:
+                return ()
+
+        structural = graph.find(
             kind=self.kind,
             role=self.role,
-            name=self.observed_name,
             within=self.within,
             enabled=self.enabled,
             properties=self.properties,
         )
+        if not self.contexts and self.properties and structural:
+            return tuple(
+                SemanticEntityMatch(entity, 1.0, "exact-properties", entity.name)
+                for entity in structural
+            )
+        if not self.contexts and len(structural) == 1:
+            entity = structural[0]
+            return (
+                SemanticEntityMatch(
+                    entity,
+                    0.92,
+                    "unique-structural-candidate",
+                    entity.name,
+                ),
+            )
+
+        # Start with every planner constraint. If layout drift makes a hint
+        # stale, progressively relax it only through the resolver's existing
+        # uniqueness/ambiguity guard. A repeated label across rows therefore
+        # still fails closed instead of selecting an arbitrary control.
+        variants: list[tuple[str, str | None, tuple[ContextQuery, ...]]] = []
+        intents = [self.observed_name or self.display_name]
+        if not allow_relaxation:
+            return DEFAULT_SEMANTIC_RESOLVER.resolve(
+                graph,
+                intent=intents[0],
+                kind=self.kind,
+                role=self.role,
+                within=self.within,
+                enabled=self.enabled,
+                properties=self.properties,
+                contexts=self.contexts,
+            )
+        if self.display_name not in intents:
+            intents.append(self.display_name)
+        context_variants = [
+            tuple(subset)
+            for size in range(len(self.contexts), -1, -1)
+            for subset in combinations(self.contexts, size)
+        ]
+        constraints = [
+            (role, contexts)
+            for role in ((self.role, None) if self.role is not None else (None,))
+            for contexts in context_variants
+        ]
+        for intent in intents:
+            for role, contexts in constraints:
+                candidate = (intent, role, contexts)
+                if candidate not in variants:
+                    variants.append(candidate)
+        for intent, role, contexts in variants:
+            matches = DEFAULT_SEMANTIC_RESOLVER.resolve(
+                graph,
+                intent=intent,
+                kind=self.kind,
+                role=role,
+                within=self.within,
+                enabled=self.enabled,
+                properties=self.properties,
+                contexts=contexts,
+            )
+            if matches:
+                return matches
+        return ()
 
 
 class ConditionKind(str, Enum):
@@ -82,6 +206,7 @@ class ConditionKind(str, Enum):
     ENABLED = "enabled"
     UNBLOCKED = "unblocked"
     PROPERTY_EQUALS = "property_equals"
+    NUMERIC_EQUALS = "numeric_equals"
     NAME_CONTAINS = "name_contains"
 
 
@@ -96,10 +221,14 @@ class Condition:
     description: str = ""
 
     def __post_init__(self) -> None:
-        if self.kind == ConditionKind.PROPERTY_EQUALS and not self.property_name:
-            raise ValueError("PROPERTY_EQUALS requires property_name")
         if self.kind in {
             ConditionKind.PROPERTY_EQUALS,
+            ConditionKind.NUMERIC_EQUALS,
+        } and not self.property_name:
+            raise ValueError(f"{self.kind.value.upper()} requires property_name")
+        if self.kind in {
+            ConditionKind.PROPERTY_EQUALS,
+            ConditionKind.NUMERIC_EQUALS,
             ConditionKind.NAME_CONTAINS,
         } and self.expected_value is None:
             raise ValueError(f"{self.kind.value} requires expected_value")
@@ -118,6 +247,13 @@ class Condition:
             return any(
                 entity.properties.get(self.property_name or "")
                 == (self.expected_value or "")
+                for entity in entities
+            )
+        if self.kind == ConditionKind.NUMERIC_EQUALS:
+            expected = parse_ui_number(self.expected_value or "")
+            return expected is not None and any(
+                parse_ui_number(entity.properties.get(self.property_name or "", ""))
+                == expected
                 for entity in entities
             )
         if self.kind == ConditionKind.NAME_CONTAINS:

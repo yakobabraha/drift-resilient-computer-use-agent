@@ -16,6 +16,7 @@ class ActionMonitorConfig:
     pixel_delta_threshold: float = 12.0
     target_change_threshold: float = 0.004
     screen_change_threshold: float = 0.0005
+    screen_sample_stride: int = 4
     target_padding: int = 8
     max_observations: int = 3
     poll_interval_ms: int = 60
@@ -27,6 +28,8 @@ class ActionMonitorConfig:
             raise ValueError("target_change_threshold must be in [0, 1]")
         if not 0.0 <= self.screen_change_threshold <= 1.0:
             raise ValueError("screen_change_threshold must be in [0, 1]")
+        if self.screen_sample_stride < 1:
+            raise ValueError("screen_sample_stride must be at least 1")
         if self.target_padding < 0:
             raise ValueError("target_padding must be non-negative")
         if self.max_observations < 1:
@@ -140,7 +143,14 @@ class ActionMonitor:
         epistemic: bool = False,
     ) -> ActionEvidence:
         """Produce an auditable verdict from independent evidence channels."""
-        screen_score = self._change_score(before.screenshot, after.screenshot)
+        # Global change only guards against reactions outside the target crop.
+        # A regular grid preserves that signal while avoiding two full-size
+        # float conversions for every action on high-resolution desktops.
+        stride = self.config.screen_sample_stride
+        screen_score = self._change_score(
+            before.screenshot[::stride, ::stride],
+            after.screenshot[::stride, ::stride],
+        )
         bounds = self.target_bounds(before, action, fallback_bounds)
         target_score = 0.0
         if bounds is not None:

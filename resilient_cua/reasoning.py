@@ -91,10 +91,6 @@ class OpenAIVisionReasoner:
             raise ValueError("image_detail must be low, high, or auto")
         self.model = model or os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6")
         self.image_detail = image_detail
-        if client is None:
-            from openai import OpenAI
-
-            client = OpenAI()
         self.client = client
         self.calls = 0
         self.input_tokens = 0
@@ -211,6 +207,12 @@ class OpenAIVisionReasoner:
         return int(value or 0)
 
     def reason(self, observation: Observation, step: TaskStep) -> Action:
+        if self.client is None:
+            # Construct lazily: a healthy fast path should not require network
+            # credentials merely to start a desktop experiment.
+            from openai import OpenAI
+
+            self.client = OpenAI()
         started = time.perf_counter()
         try:
             response = self.client.responses.parse(

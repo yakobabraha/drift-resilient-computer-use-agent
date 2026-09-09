@@ -16,6 +16,12 @@ dependencies = [
 
 [project.optional-dependencies]
 browser = ["playwright>=1.50", "python-dotenv>=1.2"]
+access = [
+    "mss>=9",
+    "pyautogui>=0.9.54",
+    "pywin32>=306; platform_system == 'Windows'",
+    "pywinauto>=0.6.9; platform_system == 'Windows'",
+]
 test = ["pytest>=8"]
 
 [project.scripts]

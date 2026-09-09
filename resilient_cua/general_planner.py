@@ -6,14 +6,23 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, Field, model_validator
 
 from .hierarchy import HierarchyNodeKind
 from .models import ActionType
-from .planning import Condition, ConditionKind, EntityQuery, Goal, Plan, PlanStep
+from .planning import (
+    Condition,
+    ConditionKind,
+    ContextQuery,
+    EntityQuery,
+    Goal,
+    Plan,
+    PlanStep,
+    parse_ui_number,
+)
 from .scene_graph import SemanticSceneGraph
 
 
@@ -37,6 +46,64 @@ class NaturalLanguageGoalInterpreter:
         return Goal(self.GOAL_NAME, instruction=cleaned)
 
 
+HierarchyKindHint = Literal[
+    "screen",
+    "region",
+    "form",
+    "dialog",
+    "group",
+    "table",
+    "row",
+    "field_group",
+    "control",
+    "label",
+    "status",
+]
+
+
+class PlannerContextSpec(BaseModel):
+    """Model-proposed semantic constraint over a target ancestor."""
+
+    semantic_name: str = Field(min_length=1, max_length=120)
+    semantic_id: str | None = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
+    )
+    kind_hint: HierarchyKindHint | None = None
+    role: str | None = None
+    ordinal: int | None = Field(
+        default=None,
+        ge=1,
+        description="One-based position for the planner: the first matching row is 1",
+    )
+    property_name: str | None = None
+    expected_value: str | None = None
+
+    @model_validator(mode="after")
+    def _property_pair(self) -> "PlannerContextSpec":
+        if (self.property_name is None) != (self.expected_value is None):
+            raise ValueError(
+                "context property_name and expected_value must be supplied together"
+            )
+        return self
+
+    def to_query(self) -> ContextQuery:
+        return ContextQuery(
+            self.semantic_id or self.semantic_name,
+            kind=HierarchyNodeKind(self.kind_hint) if self.kind_hint else None,
+            role=self.role,
+            description=self.semantic_name if self.semantic_id else None,
+            # Model-facing ordinals are deliberately one-based because natural
+            # language says "row 1". The local graph resolver is zero-based.
+            ordinal=None if self.ordinal is None else self.ordinal - 1,
+            properties=(
+                {self.property_name: self.expected_value}
+                if self.property_name is not None and self.expected_value is not None
+                else {}
+            ),
+        )
+
+
 class PlannerConditionSpec(BaseModel):
     """Serializable scene-graph predicate proposed by the planner."""
 
@@ -46,38 +113,29 @@ class PlannerConditionSpec(BaseModel):
         "enabled",
         "unblocked",
         "property_equals",
+        "numeric_equals",
         "name_contains",
     ]
-    semantic_name: str = Field(min_length=1)
+    semantic_name: str = Field(min_length=1, max_length=120)
     semantic_id: str | None = Field(
         default=None,
         pattern=r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
     )
     entity_id: str | None = None
-    kind_hint: Literal[
-        "screen",
-        "region",
-        "form",
-        "dialog",
-        "group",
-        "table",
-        "row",
-        "control",
-        "label",
-        "status",
-    ] | None = None
+    kind_hint: HierarchyKindHint | None = None
     role: str | None = None
     observed_name: str | None = None
     within: str | None = None
+    contexts: list[PlannerContextSpec] = Field(default_factory=list, max_length=6)
     property_name: str | None = None
     expected_value: str | None = None
-    description: str = ""
+    description: str = Field(default="", max_length=300)
 
     @model_validator(mode="after")
     def _condition_fields(self) -> "PlannerConditionSpec":
-        if self.kind == "property_equals" and not self.property_name:
-            raise ValueError("property_equals requires property_name")
-        if self.kind in {"property_equals", "name_contains"}:
+        if self.kind in {"property_equals", "numeric_equals"} and not self.property_name:
+            raise ValueError(f"{self.kind} requires property_name")
+        if self.kind in {"property_equals", "numeric_equals", "name_contains"}:
             if self.expected_value is None:
                 raise ValueError(f"{self.kind} requires expected_value")
         return self
@@ -93,6 +151,7 @@ class PlannerConditionSpec(BaseModel):
                 role=self.role,
                 observed_name=self.observed_name,
                 within=self.within,
+                contexts=tuple(context.to_query() for context in self.contexts),
                 description=(self.semantic_name if self.semantic_id else None),
             ),
             property_name=self.property_name,
@@ -104,20 +163,21 @@ class PlannerConditionSpec(BaseModel):
 class GeneralPlanStepSpec(BaseModel):
     """One high-level semantic step in a complete proposed plan."""
 
-    step_id: str = Field(min_length=1)
+    step_id: str = Field(min_length=1, max_length=100)
     semantic_id: str = Field(
         pattern=r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"
     )
     action: Literal["click", "type"]
-    semantic_target: str = Field(min_length=1)
+    semantic_target: str = Field(min_length=1, max_length=120)
     target_entity_id: str | None = None
     target_role: str | None = None
     observed_target: str | None = None
+    target_contexts: list[PlannerContextSpec] = Field(default_factory=list, max_length=6)
     value: str | None = None
-    preconditions: list[PlannerConditionSpec] = Field(default_factory=list)
-    postconditions: list[PlannerConditionSpec] = Field(default_factory=list)
+    preconditions: list[PlannerConditionSpec] = Field(default_factory=list, max_length=6)
+    postconditions: list[PlannerConditionSpec] = Field(default_factory=list, max_length=6)
     confidence: float = Field(ge=0.0, le=1.0)
-    rationale: str = Field(min_length=1)
+    rationale: str = Field(min_length=1, max_length=300)
 
     @model_validator(mode="after")
     def _type_requires_value(self) -> "GeneralPlanStepSpec":
@@ -130,10 +190,12 @@ class GeneralPlanDecision(BaseModel):
     """Strict output contract for an initial plan or exception replan."""
 
     status: Literal["plan", "complete"]
-    steps: list[GeneralPlanStepSpec] = Field(default_factory=list)
-    completion_conditions: list[PlannerConditionSpec] = Field(default_factory=list)
+    steps: list[GeneralPlanStepSpec] = Field(default_factory=list, max_length=20)
+    completion_conditions: list[PlannerConditionSpec] = Field(
+        default_factory=list, max_length=20
+    )
     confidence: float = Field(ge=0.0, le=1.0)
-    rationale: str = Field(min_length=1)
+    rationale: str = Field(min_length=1, max_length=300)
 
     @model_validator(mode="after")
     def _shape_matches_status(self) -> "GeneralPlanDecision":
@@ -155,9 +217,12 @@ Security and architecture rules:
 - Plan semantically: never return coordinates, selectors, hover, scroll, or wait.
 - Each step action must be click or type. For type, copy a value explicitly present in the goal.
 - Each step requires a canonical semantic_id such as order.customer or invoice.submit. It is the stable visual-anchor key and must remain unchanged under label or layout drift.
-- semantic_target is a human-readable intent. observed_target is a current or expected UI label and may drift.
-- Use target_entity_id only when that exact ID exists in the supplied graph. For controls on future screens, omit the ID and describe them semantically.
-- Every step requires observable postconditions. Every plan requires observable completion_conditions.
+- semantic_target is a human-readable intent. For a target visible in the supplied graph, observed_target must copy its exact visible label rather than paraphrasing it. For a future screen it may be the expected label and may drift.
+- Prefer semantic_target, target_role, and target_contexts over transient entity IDs. Contexts describe ancestors such as an order form, table, or row ordinal. Planner ordinals are one-based: use ordinal=1 for the first row.
+- An entity whose properties contain identity-masked=true has entity_id=null. Address it through its visible label and contextual hierarchy; never invent an ID for it.
+- Use target_entity_id only for a stable exact ID that exists in the supplied graph. For controls on future screens, omit the ID and describe them semantically.
+- For TYPE steps return preconditions=[] and postconditions=[]: the local validator inserts the intrinsic guards (target exists, enabled, unblocked) and effect (target contains the requested value). CLICK steps may use semantic preconditions and require an observable postcondition. Every plan requires observable completion_conditions.
+- Use numeric_equals for localized numeric or currency fields; use property_equals for literal text.
 - Do not include a step whose postcondition already holds unless an earlier step must intentionally invalidate it.
 - The executor verifies every action, handles active perception and grounding locally, and advances the stored plan without replanning after success.
 """
@@ -165,21 +230,52 @@ Security and architecture rules:
 
 @dataclass(frozen=True)
 class GeneralPlannerConfig:
-    max_entities: int = 180
+    max_entities: int = 48
+    max_ancestor_depth: int = 6
     history_limit: int = 8
     validation_retries: int = 1
+    request_timeout_seconds: float = 90.0
+    max_output_tokens: int = 8_000
+    reasoning_effort: Literal["minimal", "low", "medium", "high"] = "low"
 
     def __post_init__(self) -> None:
         if self.max_entities < 1:
             raise ValueError("max_entities must be positive")
+        if self.max_ancestor_depth < 1:
+            raise ValueError("max_ancestor_depth must be positive")
         if self.history_limit < 0:
             raise ValueError("history_limit must be non-negative")
         if self.validation_retries < 0:
             raise ValueError("validation_retries must be non-negative")
+        if self.request_timeout_seconds <= 0:
+            raise ValueError("request_timeout_seconds must be positive")
+        if self.max_output_tokens < 1:
+            raise ValueError("max_output_tokens must be positive")
 
 
 class GeneralPlanValidator:
     """Convert a whole model-generated plan into safe local contracts."""
+
+    @staticmethod
+    def _relax_constraints_if_unambiguous(
+        graph: SemanticSceneGraph,
+        query: EntityQuery,
+    ) -> EntityQuery:
+        """Discard bad model hints only while semantic control evidence is unique."""
+        if query.resolve_matches(graph, allow_relaxation=False):
+            return query
+        variants = (
+            replace(query, role=None),
+            replace(query, contexts=()),
+            replace(query, role=None, contexts=()),
+        )
+        for relaxed in variants:
+            if (
+                relaxed != query
+                and relaxed.resolve_matches(graph, allow_relaxation=False)
+            ):
+                return relaxed
+        return query
 
     @staticmethod
     def _value_is_authorized(goal: Goal, value: str) -> bool:
@@ -202,10 +298,18 @@ class GeneralPlanValidator:
         specs: list[PlannerConditionSpec],
     ) -> None:
         for spec in specs:
-            if spec.entity_id and graph.get(spec.entity_id) is None:
+            if not spec.entity_id:
+                continue
+            entity = graph.get(spec.entity_id)
+            if entity is None:
                 raise GeneralPlanningError(
                     f"condition references unknown entity_id {spec.entity_id!r}; "
                     "future entities must omit IDs"
+                )
+            if entity.properties.get("identity-masked") == "true":
+                raise GeneralPlanningError(
+                    "condition selected an identity-masked entity; use semantic "
+                    "name, role, and contexts"
                 )
 
     @staticmethod
@@ -214,6 +318,53 @@ class GeneralPlanValidator:
             Condition(ConditionKind.EXISTS, query, description="Target exists"),
             Condition(ConditionKind.ENABLED, query, description="Target is enabled"),
             Condition(ConditionKind.UNBLOCKED, query, description="Target is unblocked"),
+        )
+
+    @staticmethod
+    def _condition_is_produced_by(
+        goal_condition: Condition,
+        step_effect: Condition,
+    ) -> bool:
+        """Whether a compiled step effect can establish a final predicate."""
+
+        equality_kinds = {
+            ConditionKind.PROPERTY_EQUALS,
+            ConditionKind.NUMERIC_EQUALS,
+        }
+        if goal_condition.kind != step_effect.kind and not (
+            goal_condition.kind in equality_kinds
+            and step_effect.kind in equality_kinds
+        ):
+            return False
+        if goal_condition.property_name != step_effect.property_name:
+            return False
+        goal_value = goal_condition.expected_value or ""
+        effect_value = step_effect.expected_value or ""
+        goal_number = parse_ui_number(goal_value)
+        effect_number = parse_ui_number(effect_value)
+        values_match = (
+            goal_number == effect_number
+            if goal_number is not None and effect_number is not None
+            else _normalise(goal_value) == _normalise(effect_value)
+        )
+        if not values_match:
+            return False
+        goal_query = goal_condition.query
+        effect_query = step_effect.query
+        if (
+            goal_query.entity_id
+            and effect_query.entity_id
+            and goal_query.entity_id == effect_query.entity_id
+        ):
+            return True
+        if goal_query.semantic_name == effect_query.semantic_name:
+            return True
+        goal_name = _normalise(goal_query.display_name)
+        effect_name = _normalise(effect_query.display_name)
+        return bool(
+            goal_name
+            and effect_name
+            and (goal_name in effect_name or effect_name in goal_name)
         )
 
     def _build_step(
@@ -231,6 +382,11 @@ class GeneralPlanValidator:
                     f"planner selected unknown entity_id {spec.target_entity_id!r}; "
                     "future targets must omit IDs"
                 )
+            if observed.properties.get("identity-masked") == "true":
+                raise GeneralPlanningError(
+                    "planner selected an identity-masked entity; use semantic "
+                    "target, role, and target_contexts"
+                )
             if first and not observed.enabled:
                 raise GeneralPlanningError("planner selected a disabled current target")
 
@@ -245,25 +401,59 @@ class GeneralPlanValidator:
         query = EntityQuery(
             spec.semantic_id,
             entity_id=spec.target_entity_id,
+            kind=HierarchyNodeKind.CONTROL,
             role=None if spec.target_entity_id else spec.target_role,
             observed_name=None if spec.target_entity_id else spec.observed_target,
+            contexts=tuple(
+                context.to_query() for context in spec.target_contexts
+            ),
             description=spec.semantic_target,
         )
-        self._validate_condition_ids(graph, spec.preconditions)
-        self._validate_condition_ids(graph, spec.postconditions)
+        query = self._relax_constraints_if_unambiguous(graph, query)
         preconditions = list(self._default_preconditions(query))
-        preconditions.extend(item.to_condition() for item in spec.preconditions)
-        postconditions = [item.to_condition() for item in spec.postconditions]
-        if not postconditions and action == ActionType.TYPE:
-            postconditions.append(
+        if action != ActionType.TYPE:
+            self._validate_condition_ids(graph, spec.preconditions)
+            preconditions.extend(item.to_condition() for item in spec.preconditions)
+        # A modal blocker is an execution-time exception handled by active
+        # perception/VLM recovery. Reject only a first target that cannot be
+        # grounded or is disabled; retain UNBLOCKED as a runtime precondition.
+        if first and not all(
+            item.evaluate(graph)
+            for item in preconditions
+            if item.kind != ConditionKind.UNBLOCKED
+        ):
+            raise GeneralPlanningError(
+                "the first proposed step has unsatisfied current preconditions"
+            )
+        if action == ActionType.TYPE:
+            # Command-level success is application-independent: typing is
+            # accepted when the grounded target exposes the requested value.
+            # Model-proposed conditions still govern overall goal completion,
+            # but cannot make an otherwise successful keystroke look failed.
+            current_targets = query.resolve(graph)
+            numeric_target = (
+                parse_ui_number(spec.value or "") is not None
+                and any(
+                    parse_ui_number(entity.properties.get("value", "")) is not None
+                    for entity in current_targets
+                )
+            )
+            postconditions = [
                 Condition(
-                    ConditionKind.PROPERTY_EQUALS,
+                    (
+                        ConditionKind.NUMERIC_EQUALS
+                        if numeric_target
+                        else ConditionKind.PROPERTY_EQUALS
+                    ),
                     query,
                     property_name="value",
                     expected_value=spec.value,
                     description="Target contains the requested value",
                 )
-            )
+            ]
+        else:
+            self._validate_condition_ids(graph, spec.postconditions)
+            postconditions = [item.to_condition() for item in spec.postconditions]
         if not postconditions:
             raise GeneralPlanningError(
                 f"step {spec.step_id!r} requires an observable postcondition"
@@ -323,6 +513,30 @@ class GeneralPlanValidator:
             self._build_step(goal, graph, item, first=index == 0)
             for index, item in enumerate(decision.steps)
         )
+        effects = tuple(
+            condition
+            for step in steps
+            for condition in step.postconditions
+        )
+        for condition in goal_conditions:
+            if condition.evaluate(graph):
+                continue
+            if not any(
+                self._condition_is_produced_by(condition, effect)
+                for effect in effects
+            ):
+                raise GeneralPlanningError(
+                    "an unsatisfied completion condition has no producing plan step"
+                )
+        if steps and all(step.action == ActionType.TYPE for step in steps):
+            # For a pure data-entry plan, the final state is exactly the set
+            # of locally compiled and monitored TYPE effects. Using those
+            # predicates avoids trusting a second, potentially inconsistent
+            # model paraphrase of the same fields and values.
+            goal_conditions = tuple(
+                condition
+                for condition in effects
+            )
         return Plan(
             goal,
             steps,
@@ -343,12 +557,15 @@ class OpenAIGeneralPlanner:
         validator: GeneralPlanValidator | None = None,
     ) -> None:
         self.model = model or os.getenv("RESILIENT_CUA_PLANNER_MODEL", "gpt-5.6")
+        self.config = config or GeneralPlannerConfig()
         if client is None:
             from openai import OpenAI
 
-            client = OpenAI()
+            client = OpenAI(
+                timeout=self.config.request_timeout_seconds,
+                max_retries=0,
+            )
         self.client = client
-        self.config = config or GeneralPlannerConfig()
         self.validator = validator or GeneralPlanValidator()
         self.history: list[Mapping[str, Any]] = []
         self.replan_context: Mapping[str, Any] | None = None
@@ -357,6 +574,7 @@ class OpenAIGeneralPlanner:
         self.output_tokens = 0
         self.validation_failures = 0
         self.last_latency_ms: float | None = None
+        self.last_context_characters = 0
 
     @staticmethod
     def _usage_value(usage: Any, name: str) -> int:
@@ -385,35 +603,106 @@ class OpenAIGeneralPlanner:
         elif len(self.history) > self.config.history_limit:
             del self.history[:-self.config.history_limit]
 
+    @staticmethod
+    def _planner_properties(properties: Mapping[str, str]) -> dict[str, str]:
+        """Keep observable state while excluding verbose automation metadata."""
+        useful = {
+            "value",
+            "checked",
+            "selected",
+            "expanded",
+            "pressed",
+            "readonly",
+            "required",
+            "placeholder",
+            "identity-masked",
+            "grouping-rule",
+            "row-ordinal",
+            "ordinal",
+            "perception-confidence",
+            "perception-sources",
+        }
+        return {
+            str(key): str(value)[:160]
+            for key, value in properties.items()
+            if key in useful and value not in (None, "")
+        }
+
+    @staticmethod
+    def _planning_priority(entity: Any) -> tuple[int, int, int, str]:
+        """Prefer task workspace semantics over application chrome."""
+        properties = entity.properties
+        if properties.get("identity-masked") == "true":
+            tier = 0
+        elif entity.kind in {
+            HierarchyNodeKind.FIELD_GROUP,
+            HierarchyNodeKind.FORM,
+            HierarchyNodeKind.ROW,
+            HierarchyNodeKind.DIALOG,
+        }:
+            tier = 1
+        elif entity.role in {
+            "textbox",
+            "combobox",
+            "spinbutton",
+            "checkbox",
+            "radio",
+            "listbox",
+            "button",
+        }:
+            tier = 2
+        elif entity.kind in {HierarchyNodeKind.LABEL, HierarchyNodeKind.STATUS}:
+            tier = 3
+        else:
+            tier = 4
+        # Lower-screen elements are usually document/workspace content rather
+        # than ribbons or browser chrome. This is a generic salience tie-break,
+        # not an Access- or task-specific rule.
+        return (tier, -entity.bounds.y, entity.bounds.x, entity.entity_id)
+
     def _graph_payload(self, graph: SemanticSceneGraph) -> dict[str, Any]:
         entities = []
         ordered = sorted(
-            graph.entities.values(),
-            key=lambda item: (item.bounds.y, item.bounds.x, item.entity_id),
+            (
+                entity
+                for entity in graph.entities.values()
+                if entity.entity_id != graph.root_id
+            ),
+            key=self._planning_priority,
         )
         for entity in ordered[: self.config.max_entities]:
-            if entity.entity_id == graph.root_id:
-                continue
+            ancestors = graph.ancestors_of(entity.entity_id)
+            identity_masked = entity.properties.get("identity-masked") == "true"
             entities.append(
                 {
-                    "entity_id": entity.entity_id,
+                    # Current geometry and hierarchy remain observable, but a
+                    # transient masked handle must not become a stable planner
+                    # address or visual-anchor key.
+                    "entity_id": None if identity_masked else entity.entity_id,
                     "kind": entity.kind.value,
                     "role": entity.role,
-                    "name": entity.name,
+                    "name": None if identity_masked else entity.name,
                     "enabled": entity.enabled,
-                    "properties": dict(entity.properties),
+                    "properties": self._planner_properties(entity.properties),
                     "ancestors": [
-                        parent.entity_id for parent in graph.ancestors_of(entity.entity_id)
+                        {
+                            "kind": parent.kind.value,
+                            "role": parent.role,
+                            "name": parent.name,
+                            "properties": self._planner_properties(parent.properties),
+                        }
+                        for parent in ancestors[: self.config.max_ancestor_depth]
+                        if parent.entity_id != graph.root_id
                     ],
                     "blockers": [
                         blocker.entity_id for blocker in graph.blockers_of(entity.entity_id)
-                    ],
+                    ][:8],
                 }
             )
         return {
             "root_id": graph.root_id,
             "entities": entities,
-            "truncated": len(graph.entities) - 1 > len(entities),
+            "truncated": len(ordered) > len(entities),
         }
 
     @staticmethod
@@ -460,16 +749,20 @@ class OpenAIGeneralPlanner:
         validation_feedback: str | None,
     ) -> GeneralPlanDecision:
         started = time.perf_counter()
+        context = self._context(goal, graph, validation_feedback)
+        self.last_context_characters = len(context)
         response = self.client.responses.parse(
             model=self.model,
             input=[
                 {"role": "system", "content": _PLANNER_PROMPT},
                 {
                     "role": "user",
-                    "content": self._context(goal, graph, validation_feedback),
+                    "content": context,
                 },
             ],
             text_format=GeneralPlanDecision,
+            max_output_tokens=self.config.max_output_tokens,
+            reasoning={"effort": self.config.reasoning_effort},
         )
         self.last_latency_ms = (time.perf_counter() - started) * 1000.0
         self.calls += 1

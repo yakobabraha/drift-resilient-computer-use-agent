@@ -1,0 +1,133 @@
+# Microsoft Access Northwind experiment
+
+This experiment connects the resilient CUA architecture to the real Microsoft
+Access desktop application and the classic `demos/Northwind.MDB` supplied for
+the thesis. The original database is never edited in place.
+
+## What is implemented
+
+The implementation has three intentionally separate layers:
+
+1. `AccessDesktopEnvironment` is application-independent. It launches Access
+   on a disposable database copy, captures the Access window, converts UI
+   Automation controls into normalized `DOMNode` observations, and executes
+   coordinate-based mouse and keyboard actions.
+2. `NorthwindOrderEnvironment` is a controlled UI fixture. It converts
+   the legacy `.mdb` to a disposable `.accdb`, creates a bound `Orders` form
+   containing a bound `Order Details` subform, and opens it. In the general
+   experiment it receives no order request and publishes no database-state
+   node to the agent.
+3. The agent path uses `NaturalLanguageGoalInterpreter` and
+   `OpenAIGeneralPlanner`. The planner receives only the instruction and the
+   synthesized Semantic Scene Graph. `NorthwindOrderEvaluator` runs privately
+   after execution and never contributes entities, conditions, or values to
+   the agent.
+
+The instruction-only demo is an **unknown-interface benchmark**. Before observations
+reach the agent, Access input names, automation IDs, and parent hints are
+masked (`Input 8`, `Input 9`, and so on). Local validation rejects attempts by
+the model planner to use those opaque IDs. It must request a semantic role and
+a context path, for example "Customer ID textbox within Order entry" or
+"Product ID textbox within row 1 of Order line."
+
+Perception combines two independent streams. Windows UI Automation contributes
+control roles and coarse bounds, while `EdgeBasedUIObjectDetector` finds the
+thin rectangular input frames directly in screenshot pixels. The fused
+affordances retain both source names and their confidence. This is the paper's
+Hybrid Affordance Integration pattern; `--structural-only` disables the pixel
+branch for an ablation run.
+
+`VisualHierarchySynthesizer` then applies general Gestalt-style rules. A text
+label and compatible input on the same horizontal band become a `field_group`;
+labels just above an input are also supported. Horizontally aligned field
+groups under a common container become an indexed `row`. Thus the real detail
+controls are represented as `Product ID -> Row 1 -> Order line -> Order Entry`,
+even though Access exposes the detail subform only as a generic group.
+`SemanticEntityResolver` follows that ancestry, rejects close ambiguous
+matches rather than choosing the first textbox, and records the grounding
+source, evidence path, and confidence in every `PlanExecutionTrace`.
+
+Every value is entered through the visible Access controls. `ActionMonitor`
+uses new screenshots and Scene Graph properties to verify visible reaction and
+semantic postconditions before a step is accepted or an anchor is learned.
+Numeric postconditions tolerate localized formats such as `18,00 €`. Only
+after the episode, the private evaluator reads the durable database row and
+compares it with benchmark-owned expectations.
+
+## Run it
+
+Requirements:
+
+- Windows with Microsoft Access installed;
+- `demos/Northwind.MDB`; and
+- the optional desktop dependencies.
+
+Set `OPENAI_API_KEY` for the general planner and vision recovery controller.
+The instruction and synthesized UI representation are sent to the configured
+OpenAI model by the instruction-only demo.
+
+### Instruction-only general agent
+
+This is the primary architecture experiment. There is no `NorthwindOrderRequest`
+or `NorthwindOrderPlanner` in the agent path:
+
+```powershell
+.venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --instruction "Create a Northwind order for customer ALFKI, handled by employee 1, shipped with shipper 1, containing 5 units of product 1 at 18 per unit."
+```
+
+The `--expected-order-json` argument belongs exclusively to the private test
+oracle. It is deliberately not included in the `Goal`, planner context,
+environment observations, or action monitor.
+
+### Deterministic comparison baseline
+
+The older runner retains `NorthwindOrderPlanner` and an agent-visible database
+state node for a reproducible non-LLM planning baseline:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -e ".[access,test]"
+.venv\Scripts\python.exe demos\run_access_northwind_order.py `
+  --customer-id ALFKI `
+  --employee-id 1 `
+  --shipper-id 1 `
+  --product-id 1 `
+  --quantity 5 `
+  --unit-price 18
+```
+
+Unknown-interface and multimodal modes are defaults in both runners. For controlled
+comparison, `--expose-control-identity` reveals Access identifiers and
+`--structural-only` disables visual frame detection.
+
+Pass a different compatible Northwind database explicitly when needed:
+
+```powershell
+.venv\Scripts\python.exe demos\run_access_northwind_order.py `
+  --database "C:\path\to\Northwind.MDB"
+```
+
+By default the working database lives in a temporary directory and is removed
+when the demo closes. To retain the result for inspection, provide an explicit
+disposable output path:
+
+```powershell
+.venv\Scripts\python.exe demos\run_access_northwind_order.py `
+  --working-copy "C:\temp\northwind-agent-run.accdb"
+```
+
+That output file is overwritten from the source on every reset. Never point
+`--working-copy` at an important database.
+
+## Current scope
+
+The contextual perception, hierarchy, general planner, executor, monitor, and
+anchor cache are application-independent. Form creation and the private durable
+database evaluator remain Northwind benchmark infrastructure. The controlled
+task creates one order with one order line across the `Orders`
+and `Order Details` tables. It validates desktop perception, hierarchy and
+scene-graph grounding, whole-plan execution, resume-aware replanning, action
+monitoring, database postconditions, and anchor learning in a real application.
+The older one-field customer-city workflow remains available as a smaller
+diagnostic baseline. Batch orders, deliberate UI drift injection, and PiP
+isolation remain later experiments.

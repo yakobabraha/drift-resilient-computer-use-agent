@@ -79,13 +79,14 @@ def make_invoice_environment(
     drift: str = "none",
     intensity: int = 1,
     headless: bool = True,
+    action_settle_ms: int = 180,
 ) -> PlaywrightEnvironment:
     return PlaywrightEnvironment(
         invoice_page_url(page, drift=drift, intensity=intensity),
         headless=headless,
         completion_selector='[data-testid="invoice-status"]',
         completion_text="Invoice saved",
-        action_settle_ms=180,
+        action_settle_ms=action_settle_ms,
     )
 
 

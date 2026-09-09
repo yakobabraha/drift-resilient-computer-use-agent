@@ -6,6 +6,12 @@ from .active_perception import (
     ActivePerceptionPolicy,
 )
 from .action_monitor import ActionEvidence, ActionMonitor, ActionMonitorConfig
+from .access_environment import (
+    AccessDatabaseReader,
+    AccessDesktopEnvironment,
+    NorthwindCustomerEnvironment,
+    NorthwindCustomerPlanner,
+)
 from .affordance_integration import (
     AffordanceIntegrationResult,
     EdgeBasedUIObjectDetector,
@@ -49,24 +55,52 @@ from .general_planner import (
     GeneralPlanValidator,
     NaturalLanguageGoalInterpreter,
     OpenAIGeneralPlanner,
+    PlannerContextSpec,
     PlannerConditionSpec,
 )
 from .hierarchy import HierarchyNodeKind, UIHierarchy, VisualHierarchySynthesizer
 from .invoice_planner import InvoicePlanner
 from .models import Action, ActionType, GroundingRepair, Rect, Task
-from .planning import Condition, ConditionKind, EntityQuery, Goal, Plan, PlanStep, Planner
+from .northwind_order import (
+    NorthwindOrderEnvironment,
+    NorthwindOrderEvaluation,
+    NorthwindOrderEvaluator,
+    NorthwindOrderPlanner,
+    NorthwindOrderRequest,
+)
+from .planning import (
+    Condition,
+    ConditionKind,
+    ContextQuery,
+    EntityQuery,
+    Goal,
+    Plan,
+    PlanStep,
+    Planner,
+)
 from .reasoning import OpenAIVisionReasoner
 from .scene_graph import SemanticSceneGraph, SemanticSceneGraphBuilder
+from .semantic_grounding import SemanticEntityMatch, SemanticEntityResolver
 from .world_model import StructuralMediator, StructuralWorldModel
 
 __all__ = [
+    "AccessDatabaseReader",
+    "AccessDesktopEnvironment",
     "GeneralPlanDecision",
     "GeneralPlanStepSpec",
     "GeneralPlannerConfig",
     "GeneralPlanningError",
     "GeneralPlanValidator",
     "NaturalLanguageGoalInterpreter",
+    "NorthwindCustomerEnvironment",
+    "NorthwindCustomerPlanner",
+    "NorthwindOrderEnvironment",
+    "NorthwindOrderEvaluation",
+    "NorthwindOrderEvaluator",
+    "NorthwindOrderPlanner",
+    "NorthwindOrderRequest",
     "OpenAIGeneralPlanner",
+    "PlannerContextSpec",
     "PlannerConditionSpec",
     "Action",
     "ActionDecision",
@@ -95,6 +129,7 @@ __all__ = [
     "OpenAIVisionReasoner",
     "Condition",
     "ConditionKind",
+    "ContextQuery",
     "EntityQuery",
     "ExecutionCoordinator",
     "ExecutionObserver",
@@ -115,6 +150,8 @@ __all__ = [
     "RuleBasedInvoiceGoalInterpreter",
     "SemanticSceneGraph",
     "SemanticSceneGraphBuilder",
+    "SemanticEntityMatch",
+    "SemanticEntityResolver",
     "SensorFailure",
     "StructuralMediator",
     "StructuralPerceptionSensor",

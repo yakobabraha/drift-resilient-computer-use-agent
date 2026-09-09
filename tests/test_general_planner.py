@@ -16,11 +16,18 @@ from resilient_cua.general_planner import (
     GeneralPlanValidator,
     NaturalLanguageGoalInterpreter,
     OpenAIGeneralPlanner,
+    PlannerConditionSpec,
+    PlannerContextSpec,
 )
 from resilient_cua.hierarchy import HierarchyNodeKind
 from resilient_cua.models import Action, ActionType, DOMNode, Observation, Rect, Task
-from resilient_cua.planning import Goal
-from resilient_cua.scene_graph import SceneEntity, SemanticSceneGraph
+from resilient_cua.planning import ConditionKind, Goal
+from resilient_cua.scene_graph import (
+    SceneEntity,
+    SceneRelation,
+    SceneRelationType,
+    SemanticSceneGraph,
+)
 
 
 FIELD = Rect(30, 25, 100, 30)
@@ -47,6 +54,51 @@ def _graph(value: str = "", saved: str = "false") -> SemanticSceneGraph:
         ),
     }
     return SemanticSceneGraph(entities, (), "root")
+
+
+def _masked_access_graph(value: str = "") -> SemanticSceneGraph:
+    entities = {
+        "root": SceneEntity(
+            "root", HierarchyNodeKind.SCREEN, "screen", "Access",
+            Rect(0, 0, 500, 300), True, None, {},
+        ),
+        "order-form": SceneEntity(
+            "order-form", HierarchyNodeKind.FORM, "form", "Order Entry",
+            Rect(20, 20, 450, 250), True, "order-form", {},
+        ),
+        "customer-group": SceneEntity(
+            "customer-group", HierarchyNodeKind.FIELD_GROUP, "fieldgroup",
+            "Customer ID", Rect(40, 60, 300, 30), True, None,
+            {"grouping-rule": "same-row-proximity"},
+        ),
+        "customer-label": SceneEntity(
+            "customer-label", HierarchyNodeKind.LABEL, "text", "Customer ID",
+            Rect(40, 60, 100, 30), True, "customer-label", {},
+        ),
+        "access-opaque-input-8": SceneEntity(
+            "access-opaque-input-8", HierarchyNodeKind.CONTROL, "textbox",
+            "Input 8", Rect(150, 60, 190, 30), True, "access-opaque-input-8",
+            {"identity-masked": "true", "value": value},
+        ),
+    }
+    relations = (
+        SceneRelation("root", SceneRelationType.CONTAINS, "order-form", 1.0),
+        SceneRelation(
+            "order-form", SceneRelationType.CONTAINS, "customer-group", 0.95
+        ),
+        SceneRelation(
+            "customer-group", SceneRelationType.CONTAINS, "customer-label", 1.0
+        ),
+        SceneRelation(
+            "customer-group", SceneRelationType.CONTAINS,
+            "access-opaque-input-8", 1.0,
+        ),
+        SceneRelation(
+            "customer-label", SceneRelationType.LABELS,
+            "access-opaque-input-8", 0.98,
+        ),
+    )
+    return SemanticSceneGraph(entities, relations, "root")
 
 
 def _completion(value: str = "Atlas") -> dict[str, str]:
@@ -109,6 +161,70 @@ def test_validator_builds_whole_plan_with_stable_semantic_anchor_id() -> None:
     assert plan.goal_conditions[0].query.semantic_name == "project.name"
 
 
+def test_type_step_uses_intrinsic_target_value_postcondition() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter Atlas into the project name field."
+    )
+    misleading = PlannerConditionSpec(
+        kind="property_equals",
+        semantic_name="Save status",
+        semantic_id="project.status",
+        entity_id="status",
+        property_name="saved",
+        expected_value="true",
+    )
+    step = _type_step().model_copy(
+        update={"preconditions": [misleading], "postconditions": [misleading]}
+    )
+    decision = _plan_decision().model_copy(update={"steps": [step]})
+
+    plan = GeneralPlanValidator().validate(goal, _graph(), decision)
+
+    effect = plan.steps[0].postconditions[0]
+    assert len(plan.steps[0].postconditions) == 1
+    assert effect.query.semantic_name == "project.name"
+    assert effect.property_name == "value"
+    assert effect.expected_value == "Atlas"
+    assert len(plan.steps[0].preconditions) == 3
+    assert plan.goal_conditions == plan.steps[0].postconditions
+
+
+def test_validator_rejects_unreachable_completion_condition() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter Atlas into the project name field and save the project."
+    )
+    saved = PlannerConditionSpec(
+        kind="property_equals",
+        semantic_name="Save status",
+        semantic_id="project.status",
+        entity_id="status",
+        property_name="saved",
+        expected_value="true",
+    )
+    decision = _plan_decision().model_copy(
+        update={"completion_conditions": [saved]}
+    )
+
+    with pytest.raises(GeneralPlanningError, match="no producing plan step"):
+        GeneralPlanValidator().validate(goal, _graph(), decision)
+
+
+def test_numeric_display_uses_locale_tolerant_intrinsic_postcondition() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter 18 into the unit price field."
+    )
+
+    plan = GeneralPlanValidator().validate(
+        goal,
+        _graph("$0,00"),
+        _plan_decision("18"),
+    )
+
+    effect = plan.steps[0].postconditions[0]
+    assert effect.kind == ConditionKind.NUMERIC_EQUALS
+    assert effect.evaluate(_graph("$18,00"))
+
+
 def test_validator_rejects_invented_text_and_entity_ids() -> None:
     goal = NaturalLanguageGoalInterpreter().interpret("Create project Atlas")
     with pytest.raises(GeneralPlanningError, match="not explicitly authorized"):
@@ -118,6 +234,246 @@ def test_validator_rejects_invented_text_and_entity_ids() -> None:
     unknown = _plan_decision().model_copy(update={"steps": [unknown_step]})
     with pytest.raises(GeneralPlanningError, match="unknown entity_id"):
         GeneralPlanValidator().validate(goal, _graph(), unknown)
+
+
+def test_validator_rejects_agent_use_of_masked_access_identity() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter ALFKI into the Customer ID field."
+    )
+    step = GeneralPlanStepSpec(
+        step_id="enter-customer",
+        semantic_id="order.customer",
+        action="type",
+        semantic_target="Customer ID",
+        target_entity_id="access-opaque-input-8",
+        value="ALFKI",
+        confidence=0.9,
+        rationale="Enter the requested customer identifier",
+    )
+    decision = GeneralPlanDecision(
+        status="plan",
+        steps=[step],
+        completion_conditions=[
+            {
+                "kind": "property_equals",
+                "semantic_name": "Customer ID",
+                "semantic_id": "order.customer",
+                "role": "textbox",
+                "property_name": "value",
+                "expected_value": "ALFKI",
+            }
+        ],
+        confidence=0.9,
+        rationale="Enter the requested value",
+    )
+
+    with pytest.raises(GeneralPlanningError, match="identity-masked"):
+        GeneralPlanValidator().validate(goal, _masked_access_graph(), decision)
+
+
+def test_general_plan_uses_label_and_context_instead_of_access_id() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter ALFKI into the Customer ID field."
+    )
+    context = PlannerContextSpec(
+        semantic_name="Order Entry",
+        semantic_id="order.entry",
+        kind_hint="form",
+    )
+    condition = {
+        "kind": "property_equals",
+        "semantic_name": "Customer ID",
+        "semantic_id": "order.customer",
+        "role": "textbox",
+        "contexts": [context.model_dump()],
+        "property_name": "value",
+        "expected_value": "ALFKI",
+    }
+    decision = GeneralPlanDecision(
+        status="plan",
+        steps=[
+            GeneralPlanStepSpec(
+                step_id="enter-customer",
+                semantic_id="order.customer",
+                action="type",
+                semantic_target="Enter the customer ID in the order header",
+                target_role="textbox",
+                observed_target="Customer ID",
+                target_contexts=[context],
+                value="ALFKI",
+                postconditions=[condition],
+                confidence=0.94,
+                rationale="Enter the requested customer identifier",
+            )
+        ],
+        completion_conditions=[condition],
+        confidence=0.94,
+        rationale="Use the visible label and containing form",
+    )
+
+    plan = GeneralPlanValidator().validate(goal, _masked_access_graph(), decision)
+    query = plan.steps[0].target
+    matches = query.resolve_matches(_masked_access_graph())
+
+    assert query.entity_id is None
+    assert query.kind == HierarchyNodeKind.CONTROL
+    assert query.anchor_key == "order.entry/order.customer"
+    assert matches[0].entity.entity_id == "access-opaque-input-8"
+    assert matches[0].source == "graph-label+context"
+    controller_step = ExecutionCoordinator._controller_step(plan.steps[0])
+    assert controller_step.target == "Customer ID"
+    assert controller_step.stable_target == "order.entry/order.customer"
+
+
+def test_validator_relaxes_incorrect_context_only_for_unambiguous_target() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter ALFKI into the Customer ID field."
+    )
+    wrong_context = PlannerContextSpec(
+        semantic_name="Unrelated form",
+        semantic_id="unrelated.form",
+        kind_hint="form",
+    )
+    condition = PlannerConditionSpec(
+        kind="property_equals",
+        semantic_name="Customer ID",
+        semantic_id="order.customer",
+        role="textbox",
+        observed_name="Customer ID",
+        property_name="value",
+        expected_value="ALFKI",
+    )
+    decision = GeneralPlanDecision(
+        status="plan",
+        steps=[
+            GeneralPlanStepSpec(
+                step_id="enter-customer",
+                semantic_id="order.customer",
+                action="type",
+                semantic_target="Customer ID field",
+                target_role="textbox",
+                observed_target="Customer ID",
+                target_contexts=[wrong_context],
+                value="ALFKI",
+                confidence=0.9,
+                rationale="Enter the customer identifier",
+            )
+        ],
+        completion_conditions=[condition],
+        confidence=0.9,
+        rationale="Enter the requested value",
+    )
+
+    plan = GeneralPlanValidator().validate(goal, _masked_access_graph(), decision)
+
+    assert plan.steps[0].target.contexts == ()
+    assert plan.steps[0].target.resolve(_masked_access_graph())[0].entity_id == (
+        "access-opaque-input-8"
+    )
+
+
+def test_validator_relaxes_incorrect_role_for_unique_labelled_control() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter ALFKI into the Customer ID field."
+    )
+    condition = PlannerConditionSpec(
+        kind="property_equals",
+        semantic_name="Customer ID",
+        semantic_id="order.customer",
+        role="textbox",
+        observed_name="Customer ID",
+        property_name="value",
+        expected_value="ALFKI",
+    )
+    decision = GeneralPlanDecision(
+        status="plan",
+        steps=[
+            GeneralPlanStepSpec(
+                step_id="enter-customer",
+                semantic_id="order.customer",
+                action="type",
+                semantic_target="Customer ID field",
+                target_role="combobox",
+                observed_target="Customer ID",
+                value="ALFKI",
+                confidence=0.9,
+                rationale="Enter the customer identifier",
+            )
+        ],
+        completion_conditions=[condition],
+        confidence=0.9,
+        rationale="Enter the requested value",
+    )
+
+    plan = GeneralPlanValidator().validate(goal, _masked_access_graph(), decision)
+
+    assert plan.steps[0].target.role is None
+    assert plan.steps[0].target.resolve(_masked_access_graph())[0].entity_id == (
+        "access-opaque-input-8"
+    )
+
+
+def test_validator_rejects_first_step_with_unsatisfied_precondition() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret("Save the project.")
+    impossible = PlannerConditionSpec(
+        kind="property_equals",
+        semantic_name="Save status",
+        semantic_id="project.status",
+        entity_id="status",
+        property_name="saved",
+        expected_value="true",
+    )
+    step = GeneralPlanStepSpec(
+        step_id="save-project",
+        semantic_id="project.save",
+        action="click",
+        semantic_target="Save button",
+        target_entity_id="save",
+        preconditions=[impossible],
+        postconditions=[impossible],
+        confidence=0.9,
+        rationale="Save the project",
+    )
+    decision = _plan_decision().model_copy(update={"steps": [step]})
+
+    with pytest.raises(GeneralPlanningError, match="unsatisfied current preconditions"):
+        GeneralPlanValidator().validate(goal, _graph(saved="false"), decision)
+
+
+def test_general_condition_supports_localized_numeric_values() -> None:
+    graph = _masked_access_graph(value="18,00 €")
+    context = PlannerContextSpec(
+        semantic_name="Order Entry",
+        semantic_id="order.entry",
+        kind_hint="form",
+    )
+    condition = PlannerConditionSpec(
+        kind="numeric_equals",
+        semantic_name="Customer ID",
+        semantic_id="order.customer",
+        role="textbox",
+        contexts=[context],
+        property_name="value",
+        expected_value="18",
+    ).to_condition()
+
+    assert condition.evaluate(graph)
+
+
+def test_planner_context_converts_human_ordinal_to_zero_based_graph_index() -> None:
+    context = PlannerContextSpec(
+        semantic_name="First order line",
+        kind_hint="row",
+        ordinal=1,
+    )
+
+    assert context.to_query().ordinal == 0
+    with pytest.raises(ValueError):
+        PlannerContextSpec(
+            semantic_name="Invalid zero-based planner ordinal",
+            kind_hint="row",
+            ordinal=0,
+        )
 
 
 def test_completion_requires_current_scene_graph_evidence() -> None:
@@ -171,6 +527,48 @@ def test_model_planner_retries_after_local_validation_failure() -> None:
     assert planner.validation_failures == 1
     assert "previous_proposal_rejected" in responses.calls[1]["input"][1]["content"]
     assert responses.calls[0]["text_format"] is GeneralPlanDecision
+    assert responses.calls[0]["max_output_tokens"] == 8_000
+    assert responses.calls[0]["reasoning"] == {"effort": "low"}
+    assert planner.last_context_characters > 0
+
+
+def test_graph_payload_prioritizes_masked_workspace_fields_and_is_compact() -> None:
+    graph = _masked_access_graph()
+    entities = dict(graph.entities)
+    for index in range(120):
+        entity_id = f"ribbon-{index}"
+        entities[entity_id] = SceneEntity(
+            entity_id,
+            HierarchyNodeKind.CONTROL,
+            "menuitem",
+            f"Ribbon command {index}",
+            Rect(index, 1, 10, 10),
+            True,
+            entity_id,
+            {
+                "automation_id": f"very-verbose-office-command-{index}",
+                "class_name": "NetUIRibbonButton",
+            },
+        )
+    compact_graph = SemanticSceneGraph(entities, graph.relations, graph.root_id)
+    planner = OpenAIGeneralPlanner(
+        client=SimpleNamespace(),
+        config=GeneralPlannerConfig(max_entities=12),
+    )
+
+    payload = planner._graph_payload(compact_graph)
+    masked = next(
+        item
+        for item in payload["entities"]
+        if item["properties"].get("identity-masked") == "true"
+    )
+
+    assert masked["entity_id"] is None
+    assert masked["name"] is None
+    assert masked["properties"] == {"identity-masked": "true"}
+    assert all("entity_id" not in ancestor for ancestor in masked["ancestors"])
+    assert payload["truncated"] is True
+    assert len(str(payload)) < 12_000
 
 
 class _ProjectEnvironment:

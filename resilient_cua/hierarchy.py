@@ -8,7 +8,7 @@ execute actions: it only groups observed UI entities into a queryable tree.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Iterable, Mapping
 
@@ -27,6 +27,7 @@ class HierarchyNodeKind(str, Enum):
     GROUP = "group"
     TABLE = "table"
     ROW = "row"
+    FIELD_GROUP = "field_group"
     CONTROL = "control"
     LABEL = "label"
     STATUS = "status"
@@ -200,7 +201,300 @@ class VisualHierarchySynthesizer:
             HierarchyNodeKind.GROUP,
             HierarchyNodeKind.TABLE,
             HierarchyNodeKind.ROW,
+            HierarchyNodeKind.FIELD_GROUP,
         }
+
+    @staticmethod
+    def _union(first: Rect, second: Rect) -> Rect:
+        left = min(first.x, second.x)
+        top = min(first.y, second.y)
+        right = max(first.x + first.width, second.x + second.width)
+        bottom = max(first.y + first.height, second.y + second.height)
+        return Rect(left, top, right - left, bottom - top)
+
+    @staticmethod
+    def _overlap(start_a: int, length_a: int, start_b: int, length_b: int) -> int:
+        return max(0, min(start_a + length_a, start_b + length_b) - max(start_a, start_b))
+
+    @classmethod
+    def _label_affinity(
+        cls,
+        label: UIHierarchyNode,
+        control: UIHierarchyNode,
+    ) -> tuple[float, float, str] | None:
+        """Score the Gestalt proximity/alignment of a label and input control."""
+
+        vertical = cls._overlap(
+            label.bounds.y,
+            label.bounds.height,
+            control.bounds.y,
+            control.bounds.height,
+        )
+        min_height = max(1, min(label.bounds.height, control.bounds.height))
+        left_gap = control.bounds.x - (label.bounds.x + label.bounds.width)
+        if 0 <= left_gap <= 280 and vertical / min_height >= 0.45:
+            centre_delta = abs(label.bounds.center[1] - control.bounds.center[1])
+            confidence = max(
+                0.70,
+                0.99 - 0.18 * (left_gap / 280) - 0.10 * (centre_delta / min_height),
+            )
+            return confidence, float(left_gap + centre_delta), "same-row-proximity"
+
+        horizontal = cls._overlap(
+            label.bounds.x,
+            label.bounds.width,
+            control.bounds.x,
+            control.bounds.width,
+        )
+        min_width = max(1, min(label.bounds.width, control.bounds.width))
+        above_gap = control.bounds.y - (label.bounds.y + label.bounds.height)
+        if 0 <= above_gap <= 110 and horizontal / min_width >= 0.35:
+            centre_delta = abs(label.bounds.center[0] - control.bounds.center[0])
+            confidence = max(
+                0.68,
+                0.95 - 0.18 * (above_gap / 110) - 0.08 * (centre_delta / min_width),
+            )
+            return confidence, float(above_gap + centre_delta), "above-proximity"
+        return None
+
+    @staticmethod
+    def _common_structural_parent(
+        nodes: Mapping[str, UIHierarchyNode],
+        first_id: str,
+        second_id: str,
+    ) -> str | None:
+        first_ancestors: list[str] = []
+        current = nodes[first_id]
+        while current.parent_id is not None:
+            first_ancestors.append(current.parent_id)
+            current = nodes[current.parent_id]
+        current = nodes[second_id]
+        while current.parent_id is not None:
+            if current.parent_id in first_ancestors:
+                candidate = nodes[current.parent_id]
+                if candidate.kind in {
+                    HierarchyNodeKind.FORM,
+                    HierarchyNodeKind.DIALOG,
+                    HierarchyNodeKind.GROUP,
+                    HierarchyNodeKind.TABLE,
+                    HierarchyNodeKind.ROW,
+                    HierarchyNodeKind.REGION,
+                }:
+                    return candidate.node_id
+                return None
+            current = nodes[current.parent_id]
+        return None
+
+    @classmethod
+    def _synthesize_field_groups(
+        cls,
+        nodes: dict[str, UIHierarchyNode],
+    ) -> None:
+        labels = [
+            node
+            for node in nodes.values()
+            if node.node_id != cls.ROOT_ID
+            and node.name.strip()
+            and (
+                node.kind == HierarchyNodeKind.LABEL
+                or node.role.casefold() in {"label", "statictext", "text"}
+            )
+        ]
+        controls = [
+            node
+            for node in nodes.values()
+            if node.kind == HierarchyNodeKind.CONTROL
+            and node.role.casefold() in {"textbox", "combobox", "spinbutton"}
+        ]
+        candidates: list[
+            tuple[float, float, str, UIHierarchyNode, UIHierarchyNode, str]
+        ] = []
+        for control in controls:
+            if control.parent_id is not None:
+                parent = nodes[control.parent_id]
+                if parent.kind == HierarchyNodeKind.FIELD_GROUP or (
+                    parent.kind == HierarchyNodeKind.GROUP
+                    and "data-field" in parent.attributes
+                ):
+                    continue
+            for label in labels:
+                parent_id = cls._common_structural_parent(
+                    nodes,
+                    label.node_id,
+                    control.node_id,
+                )
+                if parent_id is None:
+                    continue
+                affinity = cls._label_affinity(label, control)
+                if affinity is None:
+                    continue
+                confidence, distance, rule = affinity
+                candidates.append(
+                    (-confidence, distance, label.node_id, label, control, parent_id)
+                )
+
+        used_labels: set[str] = set()
+        used_controls: set[str] = set()
+        for negative_confidence, _distance, _label_id, label, control, parent_id in sorted(
+            candidates,
+            key=lambda item: (item[0], item[1], item[2], item[4].node_id),
+        ):
+            if label.node_id in used_labels or control.node_id in used_controls:
+                continue
+            if label.parent_id != parent_id or control.parent_id != parent_id:
+                continue
+            confidence = -negative_confidence
+            rule = cls._label_affinity(label, control)[2]  # stable for immutable nodes
+            group_id = f"field-group:{control.node_id}"
+            suffix = 2
+            while group_id in nodes:
+                group_id = f"field-group:{control.node_id}:{suffix}"
+                suffix += 1
+            parent = nodes[parent_id]
+            child_ids = tuple(
+                sorted(
+                    (label.node_id, control.node_id),
+                    key=lambda node_id: (
+                        nodes[node_id].bounds.y,
+                        nodes[node_id].bounds.x,
+                    ),
+                )
+            )
+            nodes[group_id] = UIHierarchyNode(
+                node_id=group_id,
+                kind=HierarchyNodeKind.FIELD_GROUP,
+                role="fieldgroup",
+                name=label.name,
+                bounds=cls._union(label.bounds, control.bounds),
+                source_id=None,
+                parent_id=parent_id,
+                child_ids=child_ids,
+                enabled=control.enabled,
+                attributes={
+                    "data-ui-kind": "field-group",
+                    "semantic-label": label.name,
+                    "label-id": label.node_id,
+                    "control-id": control.node_id,
+                    "grouping-rule": rule,
+                },
+                grouping_confidence=confidence,
+            )
+            nodes[label.node_id] = replace(label, parent_id=group_id)
+            nodes[control.node_id] = replace(control, parent_id=group_id)
+            retained = [
+                child_id
+                for child_id in parent.child_ids
+                if child_id not in {label.node_id, control.node_id}
+            ]
+            retained.append(group_id)
+            nodes[parent_id] = replace(
+                parent,
+                child_ids=tuple(
+                    sorted(
+                        retained,
+                        key=lambda node_id: (
+                            nodes[node_id].bounds.y,
+                            nodes[node_id].bounds.x,
+                            node_id,
+                        ),
+                    )
+                ),
+            )
+            used_labels.add(label.node_id)
+            used_controls.add(control.node_id)
+
+    @classmethod
+    def _synthesize_rows(cls, nodes: dict[str, UIHierarchyNode]) -> None:
+        parent_ids = [
+            node.node_id
+            for node in nodes.values()
+            if node.kind in {
+                HierarchyNodeKind.FORM,
+                HierarchyNodeKind.GROUP,
+                HierarchyNodeKind.TABLE,
+                HierarchyNodeKind.REGION,
+            }
+        ]
+        for parent_id in parent_ids:
+            parent = nodes[parent_id]
+            fields = [
+                nodes[child_id]
+                for child_id in parent.child_ids
+                if nodes[child_id].kind == HierarchyNodeKind.FIELD_GROUP
+            ]
+            clusters: list[list[UIHierarchyNode]] = []
+            for field_node in sorted(fields, key=lambda item: (item.bounds.y, item.bounds.x)):
+                matching = None
+                for cluster in clusters:
+                    reference = cluster[0]
+                    overlap = cls._overlap(
+                        reference.bounds.y,
+                        reference.bounds.height,
+                        field_node.bounds.y,
+                        field_node.bounds.height,
+                    )
+                    if overlap / max(
+                        1,
+                        min(reference.bounds.height, field_node.bounds.height),
+                    ) >= 0.45:
+                        matching = cluster
+                        break
+                if matching is None:
+                    clusters.append([field_node])
+                else:
+                    matching.append(field_node)
+
+            row_number = 0
+            for cluster in clusters:
+                if len(cluster) < 2:
+                    continue
+                row_number += 1
+                ordered_fields = tuple(
+                    item.node_id for item in sorted(cluster, key=lambda item: item.bounds.x)
+                )
+                row_bounds = cluster[0].bounds
+                for item in cluster[1:]:
+                    row_bounds = cls._union(row_bounds, item.bounds)
+                row_id = f"row:{parent_id}:{row_number}"
+                nodes[row_id] = UIHierarchyNode(
+                    node_id=row_id,
+                    kind=HierarchyNodeKind.ROW,
+                    role="row",
+                    name=f"Row {row_number} in {parent.name}",
+                    bounds=row_bounds,
+                    source_id=None,
+                    parent_id=parent_id,
+                    child_ids=ordered_fields,
+                    enabled=all(item.enabled for item in cluster),
+                    attributes={
+                        "data-ui-kind": "inferred-row",
+                        "row-index": str(row_number - 1),
+                        "grouping-rule": "horizontal-alignment",
+                    },
+                    grouping_confidence=0.88,
+                )
+                for item in cluster:
+                    nodes[item.node_id] = replace(item, parent_id=row_id)
+                retained = [
+                    child_id
+                    for child_id in parent.child_ids
+                    if child_id not in set(ordered_fields)
+                ]
+                retained.append(row_id)
+                parent = replace(
+                    parent,
+                    child_ids=tuple(
+                        sorted(
+                            retained,
+                            key=lambda node_id: (
+                                nodes[node_id].bounds.y,
+                                nodes[node_id].bounds.x,
+                                node_id,
+                            ),
+                        )
+                    ),
+                )
+                nodes[parent_id] = parent
 
     def synthesize(
         self,
@@ -293,5 +587,8 @@ class VisualHierarchySynthesizer:
                 attributes=dict(node.attributes),
                 grouping_confidence=confidence_by_id[node.node_id],
             )
+
+        self._synthesize_field_groups(hierarchy_nodes)
+        self._synthesize_rows(hierarchy_nodes)
 
         return UIHierarchy(self.ROOT_ID, hierarchy_nodes)

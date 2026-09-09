@@ -233,6 +233,29 @@ def test_visual_object_requires_text_verification_without_structure() -> None:
     }
 
 
+def test_visual_input_frame_is_admitted_as_uncertain_without_uia_or_ocr() -> None:
+    visual = _StaticSensor(
+        "visual",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "v-input",
+                PerceptModality.VISUAL,
+                Rect(20, 30, 180, 32),
+                source="visual",
+                role="input-frame",
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual,)).integrate(_observation())
+
+    assert len(result.affordances) == 1
+    assert result.affordances[0].role == "textbox"
+    assert result.affordances[0].uncertain
+    assert result.affordances[0].confidence < 0.9
+
+
 def test_fused_visual_only_affordance_feeds_hierarchy_and_scene_graph() -> None:
     visual = _StaticSensor(
         "visual",
@@ -313,6 +336,43 @@ def test_sensors_really_run_in_parallel_and_result_is_cached() -> None:
     assert first.calls == second.calls == 1
 
 
+def test_structural_fast_path_skips_expensive_visual_sensor_when_dom_is_healthy() -> None:
+    bounds = Rect(10, 10, 80, 30)
+    structural = _StaticSensor(
+        "structure",
+        PerceptModality.STRUCTURAL,
+        (
+            _percept(
+                "s-save",
+                PerceptModality.STRUCTURAL,
+                bounds,
+                source="structure",
+                role="button",
+                text="Save",
+                source_id="save",
+            ),
+        ),
+    )
+    visual = _StaticSensor("visual", PerceptModality.VISUAL, ())
+    integrator = HybridAffordanceIntegrator(
+        (structural, visual),
+        prefer_structural_fast_path=True,
+    )
+    observation = Observation(
+        np.full((80, 120, 3), 255, dtype=np.uint8),
+        (DOMNode("save", "button", "button", "Save", bounds),),
+        1.0,
+        0,
+        {"backend": "playwright"},
+    )
+
+    integration = integrator.integrate(observation)
+
+    assert [item.name for item in integration.affordances] == ["Save"]
+    assert structural.calls == 1
+    assert visual.calls == 0
+
+
 def test_edge_detector_reads_rectangle_from_pixels() -> None:
     image = np.full((100, 160, 3), 255, dtype=np.uint8)
     image[25:27, 30:130] = 0
@@ -325,12 +385,34 @@ def test_edge_detector_reads_rectangle_from_pixels() -> None:
     )
 
     assert percepts
+    assert any(percept.role == "input-frame" for percept in percepts)
     assert any(
         percept.bounds.x <= 32
         and percept.bounds.y <= 27
         and percept.bounds.x + percept.bounds.width >= 128
         and percept.bounds.y + percept.bounds.height >= 65
         for percept in percepts
+    )
+
+
+def test_edge_detector_keeps_thin_native_textbox_frame_before_downsampling() -> None:
+    image = np.full((180, 720, 3), 255, dtype=np.uint8)
+    image[62, 210:411] = 166
+    image[84, 210:411] = 166
+    image[62:85, 210] = 166
+    image[62:85, 410] = 166
+
+    percepts = EdgeBasedUIObjectDetector(max_dimension=200).detect(
+        _observation(screenshot=image)
+    )
+
+    frames = [percept for percept in percepts if percept.role == "input-frame"]
+    assert any(
+        percept.bounds.x <= 211
+        and percept.bounds.y <= 63
+        and percept.bounds.x + percept.bounds.width >= 410
+        and percept.bounds.y + percept.bounds.height >= 84
+        for percept in frames
     )
 
 

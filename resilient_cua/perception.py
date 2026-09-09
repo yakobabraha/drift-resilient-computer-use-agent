@@ -272,6 +272,18 @@ class AnchorCache:
         height, width = screenshot.shape[:2]
         radius = self.config.template_search_radius
         expected = anchor.last_bounds
+        # Most enterprise layouts remain stable between repeated runs. Check
+        # the last verified location in O(template size) before paying for a
+        # regional search. A low score still falls back to relocation repair.
+        direct = self._crop(screenshot, expected, self.config.template_padding)
+        direct_score = self._similarity(direct, template)
+        if direct_score >= self.config.anchor_direct_match_threshold:
+            return AnchorMatch(
+                semantic_id,
+                expected,
+                direct_score,
+                "cached-template-direct",
+            )
         search = Rect(
             expected.x - radius,
             expected.y - radius,
@@ -298,33 +310,79 @@ class AnchorCache:
         return image[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width]
 
     @staticmethod
-    def _match(region: np.ndarray, template: np.ndarray) -> tuple[float, tuple[int, int] | None]:
-        if region.ndim == 3:
-            region = region.mean(axis=2)
-        if template.ndim == 3:
-            template = template.mean(axis=2)
+    def _gray(image: np.ndarray) -> np.ndarray:
+        if image.ndim == 3:
+            return image.mean(axis=2, dtype=np.float32)
+        return image.astype(np.float32, copy=False)
+
+    @classmethod
+    def _similarity(cls, candidate: np.ndarray, template: np.ndarray) -> float:
+        if candidate.shape != template.shape or candidate.size == 0:
+            return 0.0
+        candidate_f = cls._gray(candidate).astype(np.float64, copy=False)
+        template_f = cls._gray(template).astype(np.float64, copy=False)
+        candidate_f = candidate_f - candidate_f.mean()
+        template_f = template_f - template_f.mean()
+        denominator = float(np.linalg.norm(candidate_f) * np.linalg.norm(template_f))
+        if denominator < 1e-9:
+            return 0.0
+        correlation = float(np.sum(candidate_f * template_f) / denominator)
+        return max(0.0, min(1.0, (correlation + 1.0) / 2.0))
+
+    @classmethod
+    def _match(cls, region: np.ndarray, template: np.ndarray) -> tuple[float, tuple[int, int] | None]:
+        """Vectorized zero-normalized cross-correlation over a search region."""
+        region = cls._gray(region).astype(np.float64, copy=False)
+        template = cls._gray(template).astype(np.float64, copy=False)
         rh, rw = region.shape
         th, tw = template.shape
         if th > rh or tw > rw:
             return 0.0, None
-        template_f = template.astype(np.float32)
-        template_f -= template_f.mean()
+        template_f = template - template.mean()
         template_norm = float(np.linalg.norm(template_f))
         if template_norm < 1e-6:
             return 0.0, None
-        best_score = -1.0
-        best_offset = (0, 0)
-        # UI elements are small in the simulator; exhaustive matching keeps the
-        # implementation dependency-free and deterministic.
-        for y in range(rh - th + 1):
-            for x in range(rw - tw + 1):
-                patch = region[y : y + th, x : x + tw].astype(np.float32)
-                patch -= patch.mean()
-                denom = float(np.linalg.norm(patch)) * template_norm
-                score = float(np.sum(patch * template_f) / denom) if denom > 1e-6 else -1.0
-                if score > best_score:
-                    best_score, best_offset = score, (x, y)
-        return max(0.0, min(1.0, (best_score + 1.0) / 2.0)), best_offset
+
+        # FFT convolution calculates every numerator together. Integral images
+        # calculate every patch variance together, avoiding thousands of
+        # Python-level crop/mean/norm operations.
+        shape = (rh + th - 1, rw + tw - 1)
+        correlation = np.fft.irfft2(
+            np.fft.rfft2(region, shape)
+            * np.fft.rfft2(np.flip(template_f, axis=(0, 1)), shape),
+            shape,
+        )
+        numerator = correlation[th - 1 : rh, tw - 1 : rw]
+
+        integral = np.pad(region.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+        squared = region * region
+        integral_squared = np.pad(
+            squared.cumsum(0).cumsum(1),
+            ((1, 0), (1, 0)),
+        )
+
+        def window_sum(table: np.ndarray) -> np.ndarray:
+            return (
+                table[th:, tw:]
+                - table[:-th, tw:]
+                - table[th:, :-tw]
+                + table[:-th, :-tw]
+            )
+
+        count = float(th * tw)
+        sums = window_sum(integral)
+        sum_squares = window_sum(integral_squared)
+        variance_sum = np.maximum(sum_squares - (sums * sums / count), 0.0)
+        denominator = np.sqrt(variance_sum) * template_norm
+        scores = np.full_like(numerator, -1.0, dtype=np.float64)
+        np.divide(numerator, denominator, out=scores, where=denominator > 1e-9)
+        best_flat = int(np.argmax(scores))
+        best_y, best_x = np.unravel_index(best_flat, scores.shape)
+        best_score = float(scores[best_y, best_x])
+        return (
+            max(0.0, min(1.0, (best_score + 1.0) / 2.0)),
+            (int(best_x), int(best_y)),
+        )
 
 
 @dataclass(frozen=True)
@@ -342,6 +400,10 @@ class HybridPerception:
         target: str,
         *,
         observed_target: str | None = None,
+        semantic_confidence: float = 1.0,
+        semantic_bounds: Rect | None = None,
+        semantic_perception_confidence: float = 1.0,
+        semantic_role: str = "control",
     ) -> FusedTarget:
         """Ground a stable semantic target in the current observation.
 
@@ -356,6 +418,25 @@ class HybridPerception:
             observed_target or target,
         )
         structural = pam[0] if pam else None
+        if semantic_bounds is not None:
+            graph_structural = Affordance(
+                semantic_id=target,
+                role=semantic_role,
+                name=observed_target or target,
+                bounds=semantic_bounds,
+                enabled=True,
+                source_id="semantic-scene-graph",
+                structural_confidence=(
+                    semantic_confidence * semantic_perception_confidence
+                ),
+                perception_sources=("semantic-scene-graph",),
+            )
+            if (
+                structural is None
+                or graph_structural.structural_confidence
+                >= structural.structural_confidence
+            ):
+                structural = graph_structural
         visual = self.anchors.locate(target, observation.screenshot)
         structural_confidence = structural.structural_confidence if structural else 0.0
         visual_confidence = visual.confidence

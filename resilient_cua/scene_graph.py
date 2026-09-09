@@ -184,6 +184,39 @@ class SemanticSceneGraphBuilder:
             None,
         )
 
+    @classmethod
+    def _label_distance(
+        cls,
+        label: UIHierarchyNode,
+        control: UIHierarchyNode,
+    ) -> float | None:
+        """Return spatial label distance for conventional left/above layouts."""
+
+        vertical_overlap = cls._overlap(
+            label.bounds.y,
+            label.bounds.height,
+            control.bounds.y,
+            control.bounds.height,
+        )
+        min_height = max(1, min(label.bounds.height, control.bounds.height))
+        left_gap = control.bounds.x - (label.bounds.x + label.bounds.width)
+        if 0 <= left_gap <= 260 and vertical_overlap / min_height >= 0.45:
+            return float(left_gap + abs(label.bounds.center[1] - control.bounds.center[1]))
+
+        horizontal_overlap = cls._overlap(
+            label.bounds.x,
+            label.bounds.width,
+            control.bounds.x,
+            control.bounds.width,
+        )
+        min_width = max(1, min(label.bounds.width, control.bounds.width))
+        above_gap = control.bounds.y - (label.bounds.y + label.bounds.height)
+        if 0 <= above_gap <= 100 and horizontal_overlap / min_width >= 0.35:
+            return float(
+                above_gap + abs(label.bounds.center[0] - control.bounds.center[0])
+            )
+        return None
+
     def build(self, hierarchy: UIHierarchy) -> SemanticSceneGraph:
         entities = {
             node.node_id: SceneEntity(
@@ -222,6 +255,57 @@ class SemanticSceneGraphBuilder:
                 )
                 if form is not None:
                     add(node.node_id, SceneRelationType.SUBMITS, form.node_id)
+
+        # Desktop UIA commonly exposes a label and its editor as separate flat
+        # siblings without an HTML-style ``for`` attribute. Infer LABELS from
+        # conventional left/above geometry within the same form context.
+        controls = [
+            node
+            for node in hierarchy.nodes.values()
+            if node.kind == HierarchyNodeKind.CONTROL
+        ]
+        label_candidates = [
+            node
+            for node in hierarchy.nodes.values()
+            if node.kind == HierarchyNodeKind.LABEL
+            or node.role.casefold() in {"label", "statictext", "text"}
+        ]
+        for control in controls:
+            if any(
+                relation == SceneRelationType.LABELS and target == control.node_id
+                for _source, relation, target in relation_keys
+            ):
+                continue
+            control_form = self._nearest_ancestor(
+                hierarchy,
+                control.node_id,
+                HierarchyNodeKind.FORM,
+            )
+            nearby: list[tuple[float, UIHierarchyNode]] = []
+            for label in label_candidates:
+                if not label.name.strip():
+                    continue
+                label_form = self._nearest_ancestor(
+                    hierarchy,
+                    label.node_id,
+                    HierarchyNodeKind.FORM,
+                )
+                same_context = label.parent_id == control.parent_id or (
+                    control_form is not None
+                    and label_form is not None
+                    and control_form.node_id == label_form.node_id
+                )
+                if not same_context:
+                    continue
+                distance = self._label_distance(label, control)
+                if distance is not None:
+                    nearby.append((distance, label))
+            if nearby:
+                _distance, label = min(
+                    nearby,
+                    key=lambda item: (item[0], item[1].bounds.y, item[1].bounds.x),
+                )
+                add(label.node_id, SceneRelationType.LABELS, control.node_id)
 
         forms = hierarchy.find(kind=HierarchyNodeKind.FORM)
         dialogs = hierarchy.find(kind=HierarchyNodeKind.DIALOG)

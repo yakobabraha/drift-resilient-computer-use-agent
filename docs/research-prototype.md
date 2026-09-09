@@ -121,9 +121,11 @@ structural metadata. Sensor calls execute concurrently. A failing OCR or visual
 sensor becomes a `SensorFailure` while healthy streams continue.
 
 The default visual stream is `EdgeBasedUIObjectDetector`. It reads screenshot
-pixels only and identifies closed rectangular edge components. It is a small,
-deterministic baseline whose interface can later be replaced by a learned UI
-detector without changing downstream components. `TesseractOCRSensor` consumes
+pixels only and identifies closed rectangular edge components. A full-resolution
+parallel-line pass preserves thin native textbox borders that would disappear
+during screenshot down-sampling. It is a small, deterministic baseline whose
+interface can later be replaced by a learned UI detector without changing
+downstream components. `TesseractOCRSensor` consumes
 real word-level TSV output when the Tesseract executable is installed.
 `StructuralPerceptionSensor` adapts DOM or Windows UIA observations as an
 optional third modality.
@@ -132,10 +134,12 @@ Fusion aligns percepts using overlap, containment, and relative size. Combined
 affordances retain all contributing sources and source IDs. Contradictory
 specific roles or contradictory OCR/accessibility text produce named conflict
 flags and a confidence penalty, causing the existing threshold connector to
-route uncertain actions to supervision. A visual rectangle without structural
-evidence is actionable only when an independent OCR percept verifies text in
-the same geometry. OCR without object evidence remains an uncertain,
-non-interactive label.
+route uncertain actions to supervision. A generic visual rectangle without
+structural evidence is actionable only when an independent OCR percept verifies
+text in the same geometry. A visually verified input frame may enter the graph
+as an uncertain textbox so that hierarchy synthesis can relate it to a nearby
+label; its uncertainty prevents blind fast-path use. OCR without object evidence
+remains an uncertain, non-interactive label.
 
 The integration result is cached only for the exact immutable observation
 instance. `HybridPerception` uses it for target grounding and
@@ -179,16 +183,19 @@ boundaries from the reference architecture. Browser observations include both
 interactive controls and compact structural nodes such as forms, field groups,
 labels, dialogs, and status regions. `VisualHierarchySynthesizer` converts the
 normalized affordance output into a parent-child tree. It uses explicit
-ancestry when a structural sensor supplies it and the paper's geometric
-containment rule otherwise.
+ancestry when a structural sensor supplies it and geometric containment
+otherwise. It then applies proximity, horizontal alignment, and common-parent
+rules to synthesize `field_group` nodes from label/input pairs and indexed
+`row` nodes from aligned field groups. These inferred nodes carry their
+grouping rule and confidence as explicit evidence.
 
 `SemanticSceneGraphBuilder` then creates a separate static world model for the
 observation. Its entities preserve role, semantic name, bounds, enabled state,
 and source attributes. Its relations currently cover hierarchy (`contains`),
 semantics (`labels`), function (`submits`, `blocks`), and spatial constraints
-(`above`, `left_of`). Queries support relative addressing such as "Vendor
-textbox within invoice form" and propagate a modal form blocker to contained
-controls.
+(`above`, `left_of`). Queries support ordered contextual paths and row ordinals,
+such as "Product ID textbox within row 1 of Order line," and propagate a modal
+form blocker to contained controls.
 
 `StructuralMediator` owns this analyze step, and `HierarchicalHybridAgent`
 stores the latest immutable snapshot in `world_model`. A target with a modal
@@ -207,7 +214,8 @@ goal.
 
 Preconditions and postconditions are executable predicates over the scene
 graph. The initial condition vocabulary covers entity existence, absence,
-enabled state, modal blocking, property equality, and semantic status text.
+enabled state, modal blocking, literal and localized-numeric property equality,
+and semantic status text.
 This makes the plan auditable and prepares the execution monitor to distinguish
 grounding failure from failed state transition.
 
@@ -220,12 +228,14 @@ conditions. Each step has a canonical semantic identity that remains stable
 when the observed label or runtime element ID drifts.
 
 The model output crosses a local `GeneralPlanValidator`. The validator rejects
-invented entity IDs, disabled targets, typed values absent from the authorized
-goal, actions without observable postconditions, postconditions already true
-before execution, and unsupported completion claims. Rejected proposals may
-be corrected once, but cannot reach the controller. The high-level planner
-never returns pixels, hover, scroll, or wait; grounding and active perception
-remain independent architectural layers.
+invented entity IDs, identity-masked Access IDs, disabled targets, typed values
+absent from the authorized goal, actions without observable postconditions,
+postconditions already true before execution, and unsupported completion
+claims. Planner output can express semantic ancestor contexts and row ordinals,
+which become `ContextQuery` constraints rather than transient coordinates.
+Rejected proposals may be corrected, but cannot reach the controller. The
+high-level planner never returns pixels, hover, scroll, or wait; grounding and
+active perception remain independent architectural layers.
 
 `InvoicePlanner` remains only as a deterministic experimental baseline. Given
 `INVOICE_GOAL`, it omits already-satisfied fields and produces the remaining
@@ -233,6 +243,13 @@ entry steps plus submission. The legacy `INVOICE_TASK` path also remains for
 regression compatibility. A real-browser integration test completes the same
 fixture through the general planner without importing either invoice-specific
 component.
+
+The Access instruction-only experiment uses the same general path. The
+Northwind module prepares a disposable visible form but supplies neither a
+structured request nor an agent-visible database-state node. The agent receives
+an empty-parameter natural-language `Goal` and the synthesized UI graph. A
+separate evaluator reads the durable order only after the episode, maintaining
+a strict separation between agent evidence and benchmark ground truth.
 
 ## Execution coordinator and state-transition verification
 
@@ -299,6 +316,22 @@ latency, fallback calls, and warm-anchor versions are available as experimental
 measurements. This domain adapter supplies structured business data; it does
 not change the reusable hierarchy, scene graph, monitor, or reflex/supervisor
 layers.
+
+The optimized batch path implements confidence-directed sensing. A warm anchor
+is compared once at its last verified location; only a mismatch triggers
+vectorized regional normalized cross-correlation. When Playwright supplies a
+healthy structural tree, expensive full-screen object detection is suspended,
+but cached visual grounding remains fused with that structure. DOM/UIA absence
+automatically restores the complete sensor set. The Action Monitor still uses
+an exact target crop and semantic postcondition, while its secondary global
+pixel signal is regularly sampled rather than converted at full resolution.
+Fixed action delays are disabled for this synchronous controlled application;
+bounded monitor observations remain responsible for delayed state changes.
+
+This reduced the measured fixed-seed warm invoice time from approximately 6.2
+seconds to 0.87--0.90 seconds on the development host without removing any of
+the three acceptance signals. The cold first invoice still includes browser
+startup and anchor acquisition and must be reported separately.
 
 The in-memory cache persists across episodes when the same agent instance is
 reused, and can now be explicitly saved and restored across processes. Episode

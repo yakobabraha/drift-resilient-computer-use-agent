@@ -233,6 +233,85 @@ class EdgeBasedUIObjectDetector:
             components.append((left, top, right + 1, bottom + 1, count))
         return components
 
+    @staticmethod
+    def _runs(row: np.ndarray, minimum: int) -> list[tuple[int, int]]:
+        """Return end-exclusive runs of true pixels in a one-dimensional mask."""
+
+        padded = np.pad(row.astype(np.int8), (1, 1))
+        transitions = np.diff(padded)
+        starts = np.flatnonzero(transitions == 1)
+        ends = np.flatnonzero(transitions == -1)
+        return [
+            (int(start), int(end))
+            for start, end in zip(starts, ends)
+            if end - start >= minimum
+        ]
+
+    def _thin_frame_candidates(self, gray: np.ndarray) -> list[tuple[Rect, float, str]]:
+        """Find one-pixel input borders before screenshot down-sampling.
+
+        Access and other native desktop toolkits often draw a textbox as four
+        thin grey lines.  Component detection on a reduced screenshot can skip
+        those lines entirely, so this pass pairs long parallel horizontal edges
+        and verifies that vertical side edges connect them.  It is pixel-only:
+        accessibility rectangles are not used as proposals.
+        """
+
+        height, width = gray.shape
+        vertical_gradient = np.zeros_like(gray)
+        horizontal_gradient = np.zeros_like(gray)
+        vertical_gradient[1:, :] = np.abs(np.diff(gray, axis=0))
+        horizontal_gradient[:, 1:] = np.abs(np.diff(gray, axis=1))
+        threshold = self.min_gradient
+        minimum_line = max(self.min_width, 24)
+        lines_by_row: dict[int, list[tuple[int, int]]] = {}
+        for y in range(height):
+            runs = self._runs(vertical_gradient[y] >= threshold, minimum_line)
+            if runs:
+                lines_by_row[y] = runs
+
+        candidates: list[tuple[Rect, float, str]] = []
+        for top, top_lines in lines_by_row.items():
+            for bottom in range(top + self.min_height, min(height, top + 79)):
+                bottom_lines = lines_by_row.get(bottom, ())
+                if not bottom_lines:
+                    continue
+                for left, right in top_lines:
+                    frame_width = right - left
+                    if frame_width / max(1, bottom - top) < 2.0:
+                        continue
+                    for other_left, other_right in bottom_lines:
+                        overlap = max(0, min(right, other_right) - max(left, other_left))
+                        if overlap / max(1, min(frame_width, other_right - other_left)) < 0.85:
+                            continue
+                        if abs(left - other_left) > 4 or abs(right - other_right) > 4:
+                            continue
+                        common_left = max(0, min(left, other_left) - 2)
+                        common_right = min(width, max(right, other_right) + 2)
+                        side_rows = horizontal_gradient[top : bottom + 1]
+                        left_band = side_rows[:, common_left : min(width, common_left + 5)]
+                        right_start = max(0, common_right - 5)
+                        right_band = side_rows[:, right_start:common_right]
+                        left_density = float(np.max(left_band, axis=1).mean() / 255.0)
+                        right_density = float(np.max(right_band, axis=1).mean() / 255.0)
+                        if min(left_density, right_density) < 0.18:
+                            continue
+                        side_strength = min(1.0, min(left_density, right_density) * 2.5)
+                        confidence = 0.78 + 0.14 * side_strength
+                        candidates.append(
+                            (
+                                Rect(
+                                    min(left, other_left),
+                                    top,
+                                    max(right, other_right) - min(left, other_left),
+                                    bottom - top + 1,
+                                ),
+                                confidence,
+                                "input-frame",
+                            )
+                        )
+        return candidates
+
     def detect(self, observation: Observation) -> tuple[Percept, ...]:
         screenshot = observation.screenshot
         if screenshot.size == 0:
@@ -255,7 +334,7 @@ class EdgeBasedUIObjectDetector:
         threshold = max(self.min_gradient, float(np.percentile(nonzero, 70)))
         edge_mask = gradients >= threshold
 
-        candidates: list[tuple[Rect, float]] = []
+        candidates: list[tuple[Rect, float, str]] = self._thin_frame_candidates(gray)
         screen_area = max(1, height * width)
         for left, top, right, bottom, edge_count in self._components(edge_mask):
             component_width = (right - left) * scale
@@ -276,17 +355,45 @@ class EdgeBasedUIObjectDetector:
             if closure < 0.28:
                 continue
             confidence = min(0.92, 0.5 + 0.42 * closure)
-            candidates.append((bounds, confidence))
+            component = edge_mask[top:bottom, left:right]
+            border = np.zeros_like(component, dtype=bool)
+            border[: min(2, component.shape[0]), :] = True
+            border[max(0, component.shape[0] - 2) :, :] = True
+            border[:, : min(2, component.shape[1])] = True
+            border[:, max(0, component.shape[1] - 2) :] = True
+            border_density = float(component[border].mean()) if border.any() else 0.0
+            interior = component[2:-2, 2:-2]
+            interior_density = float(interior.mean()) if interior.size else 1.0
+            aspect_ratio = component_width / max(1, component_height)
+            input_frame = (
+                18 <= component_height <= 78
+                and aspect_ratio >= 2.0
+                and border_density >= 0.18
+                and interior_density <= 0.18
+            )
+            role = "input-frame" if input_frame else "control"
+            if input_frame:
+                confidence = min(0.94, confidence + 0.04)
+            candidates.append((bounds, confidence, role))
 
         # Prefer compact, high-confidence rectangles and suppress near-duplicates.
-        selected: list[tuple[Rect, float]] = []
-        for bounds, confidence in sorted(
+        selected: list[tuple[Rect, float, str]] = []
+        for bounds, confidence, role in sorted(
             candidates,
-            key=lambda item: (-item[1], _area(item[0]), item[0].y, item[0].x),
+            key=lambda item: (
+                item[2] != "input-frame",
+                -item[1],
+                _area(item[0]),
+                item[0].y,
+                item[0].x,
+            ),
         ):
-            if any(_geometric_score(bounds, existing) >= 0.92 for existing, _ in selected):
+            if any(
+                _geometric_score(bounds, existing) >= 0.92
+                for existing, _confidence, _role in selected
+            ):
                 continue
-            selected.append((bounds, confidence))
+            selected.append((bounds, confidence, role))
             if len(selected) >= self.max_components:
                 break
 
@@ -297,9 +404,9 @@ class EdgeBasedUIObjectDetector:
                 bounds=bounds,
                 confidence=confidence,
                 source=self.name,
-                role="control",
+                role=role,
             )
-            for index, (bounds, confidence) in enumerate(
+            for index, (bounds, confidence, role) in enumerate(
                 sorted(selected, key=lambda item: (item[0].y, item[0].x))
             )
         )
@@ -386,7 +493,14 @@ class TesseractOCRSensor:
 class HybridAffordanceIntegrator:
     """Parallel perceptual arbiter with geometric fusion and conflict routing."""
 
-    _GENERIC_ROLES = {"", "generic", "control", "text", "unknown"}
+    _GENERIC_ROLES = {
+        "",
+        "generic",
+        "control",
+        "input frame",
+        "text",
+        "unknown",
+    }
 
     def __init__(
         self,
@@ -395,6 +509,7 @@ class HybridAffordanceIntegrator:
         geometric_threshold: float = 0.45,
         conflict_penalty: float = 0.35,
         parallel: bool = True,
+        prefer_structural_fast_path: bool = False,
     ) -> None:
         if sensors is None:
             configured: list[PerceptionSensor] = [
@@ -414,6 +529,7 @@ class HybridAffordanceIntegrator:
         self.geometric_threshold = geometric_threshold
         self.conflict_penalty = conflict_penalty
         self.parallel = parallel
+        self.prefer_structural_fast_path = prefer_structural_fast_path
         self._cached_observation: Observation | None = None
         self._cached_result: AffordanceIntegrationResult | None = None
 
@@ -421,6 +537,22 @@ class HybridAffordanceIntegrator:
         self,
         observation: Observation,
     ) -> tuple[tuple[Percept, ...], tuple[SensorFailure, ...]]:
+        sensors = self.sensors
+        if (
+            self.prefer_structural_fast_path
+            and (
+                observation.metadata.get("backend") == "playwright"
+                or observation.metadata.get("structural_fast_path") is True
+            )
+            and observation.dom
+        ):
+            structural = tuple(
+                sensor
+                for sensor in sensors
+                if sensor.modality == PerceptModality.STRUCTURAL
+            )
+            if structural:
+                sensors = structural
         detected: dict[str, tuple[Percept, ...]] = {}
         failures: list[SensorFailure] = []
 
@@ -432,11 +564,11 @@ class HybridAffordanceIntegrator:
                     )
             detected[sensor.name] = tuple(percepts)
 
-        if self.parallel and len(self.sensors) > 1:
-            with ThreadPoolExecutor(max_workers=len(self.sensors)) as executor:
+        if self.parallel and len(sensors) > 1:
+            with ThreadPoolExecutor(max_workers=len(sensors)) as executor:
                 futures = {
                     executor.submit(sensor.detect, observation): sensor
-                    for sensor in self.sensors
+                    for sensor in sensors
                 }
                 for future in as_completed(futures):
                     sensor = futures[future]
@@ -445,7 +577,7 @@ class HybridAffordanceIntegrator:
                     except Exception as exc:
                         failures.append(SensorFailure(sensor.name, str(exc)))
         else:
-            for sensor in self.sensors:
+            for sensor in sensors:
                 try:
                     record(sensor, sensor.detect(observation))
                 except Exception as exc:
@@ -495,6 +627,8 @@ class HybridAffordanceIntegrator:
         observed_text = " ".join(item.text for item in texts if item.text).strip()
         name = structural.text if structural and structural.text else observed_text
         role = (structural.role if structural else (visual.role if visual else "text")) or "generic"
+        if structural is None and visual is not None and visual.role == "input-frame":
+            role = "textbox"
         if structural is None and visual is not None and texts and _normalise(role) == "control":
             # A closed UI-object region independently containing OCR text is
             # the minimum evidence required for a visual-only button proposal.
@@ -590,9 +724,10 @@ class HybridAffordanceIntegrator:
                 groups[group_index].append(percept)
                 used_text.add(text_index)
 
-        # A visual-only object is admitted only when OCR independently verifies
-        # text within the same geometry.  This is the hallucination guard from
-        # the paper's perceptual-arbiter pattern.
+        # Generic visual-only objects still require independent OCR evidence.
+        # A closed, low-interior-density input frame is admitted as an uncertain
+        # textbox candidate so hierarchy-level label/context evidence can verify
+        # it without pretending the pixel heuristic is authoritative.
         for visual_index, visual_percept in enumerate(visual):
             if visual_index in used_visual:
                 continue
@@ -604,6 +739,9 @@ class HybridAffordanceIntegrator:
                 >= self.geometric_threshold
             ]
             if not matches:
+                if visual_percept.role == "input-frame":
+                    groups.append([visual_percept])
+                    used_visual.add(visual_index)
                 continue
             group = [visual_percept, *(candidate for _, candidate in matches)]
             groups.append(group)

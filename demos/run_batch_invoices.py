@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from resilient_cua.agent import HierarchicalHybridAgent
+from resilient_cua.affordance_integration import HybridAffordanceIntegrator
 from resilient_cua.batch_invoice import (
     InvoiceBatchInputError,
     InvoiceBatchItem,
@@ -24,6 +25,7 @@ from resilient_cua.invoice_workflow import (
 )
 from resilient_cua.planning import Plan
 from resilient_cua.reasoning import OpenAIVisionReasoner
+from resilient_cua.world_model import StructuralMediator
 
 
 class BatchConsoleObserver:
@@ -64,6 +66,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--vary-seed", action="store_true")
     parser.add_argument("--threshold", type=float, default=None)
     parser.add_argument(
+        "--settle-ms",
+        type=int,
+        default=0,
+        help="Optional fixed browser delay; ActionMonitor handles normal settling.",
+    )
+    parser.add_argument(
         "--model",
         default=os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6"),
     )
@@ -85,6 +93,8 @@ def main() -> int:
     parser = _parser()
     args = parser.parse_args()
     unsupported = unsupported_bootstrap_drifts(args.drift)
+    if args.settle_ms < 0:
+        parser.error("--settle-ms must be non-negative")
     if args.offline and unsupported:
         parser.error(
             "offline mode cannot recover these drift modes: "
@@ -107,6 +117,11 @@ def main() -> int:
     controller = HierarchicalHybridAgent(
         AgentConfig(confidence_threshold=threshold),
         reasoner=reasoner,
+        structural_mediator=StructuralMediator(
+            affordance_integrator=HybridAffordanceIntegrator(
+                prefer_structural_fast_path=True
+            )
+        ),
     )
     coordinator = ExecutionCoordinator(InvoicePlanner(), controller)
     processor = InvoiceBatchProcessor(
@@ -118,6 +133,7 @@ def main() -> int:
         drift=args.drift,
         intensity=args.intensity,
         headless=args.headless,
+        action_settle_ms=args.settle_ms,
     )
 
     print(f"Batch: {args.input.resolve()}")

@@ -15,9 +15,12 @@ class AgentConfig:
     active_perception_latency_ms: float = 2.0
     vlm_latency_ms: float = 650.0
     min_template_variance: float = 2.0
+    anchor_direct_match_threshold: float = 0.97
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.confidence_threshold <= 1.0:
             raise ValueError("confidence_threshold must be in [0, 1]")
         if abs(self.structural_weight + self.visual_weight - 1.0) > 1e-9:
             raise ValueError("perception weights must sum to 1")
+        if not 0.0 <= self.anchor_direct_match_threshold <= 1.0:
+            raise ValueError("anchor_direct_match_threshold must be in [0, 1]")

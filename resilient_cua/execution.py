@@ -19,6 +19,9 @@ from .planning import Goal, Plan, PlanStep, Planner
 from .world_model import StructuralWorldModel
 
 
+_OBSERVED_TARGET_UNSET = object()
+
+
 @dataclass(frozen=True)
 class PlanExecutionTrace:
     """Auditable record of one closed-loop execution attempt."""
@@ -27,6 +30,10 @@ class PlanExecutionTrace:
     plan_revision: int
     plan_step_id: str
     semantic_target: str
+    observed_target: str | None
+    semantic_grounding_confidence: float
+    semantic_grounding_source: str | None
+    semantic_grounding_evidence: str | None
     action: Action
     confidence: float
     path: str
@@ -136,12 +143,24 @@ class ExecutionCoordinator:
         self.world_model: StructuralWorldModel | None = None
 
     @staticmethod
-    def _controller_step(step: PlanStep) -> TaskStep:
+    def _controller_step(
+        step: PlanStep,
+        observed_target: str | None | object = _OBSERVED_TARGET_UNSET,
+    ) -> TaskStep:
+        if observed_target is _OBSERVED_TARGET_UNSET:
+            target = step.target.observed_name or step.target.display_name
+        else:
+            # During execution retain intent in the TaskStep and pass the
+            # current label separately. Active perception needs both values
+            # to detect label drift or ambiguous wording.
+            target = step.target.display_name
         return TaskStep(
-            target=step.target.display_name,
+            # Resolved controls use their current wording. An unresolved
+            # target uses semantic intent rather than a stale observed hint.
+            target=target,
             action=step.action,
             value=step.value,
-            anchor_id=step.target.semantic_name,
+            anchor_id=step.target.anchor_key,
         )
 
     @staticmethod
@@ -150,7 +169,7 @@ class ExecutionCoordinator:
         return "|".join(
             (
                 step.action.value,
-                step.target.semantic_name,
+                step.target.anchor_key,
                 step.value or "",
             )
         )
@@ -196,17 +215,42 @@ class ExecutionCoordinator:
             step_key = self._step_key(step)
             graph = world.scene_graph
             preconditions_satisfied = step.preconditions_satisfied(graph)
-            resolved = step.target.resolve(graph)
+            resolved_matches = step.target.resolve_matches(graph)
+            resolved = tuple(match.entity for match in resolved_matches)
             observed_target = resolved[0].name if resolved else None
+            semantic_confidence = (
+                resolved_matches[0].confidence if resolved_matches else 0.0
+            )
+            try:
+                semantic_perception_confidence = float(
+                    resolved[0].properties.get("perception-confidence", "1.0")
+                )
+            except (IndexError, ValueError):
+                semantic_perception_confidence = 0.0
+            graph_grounded = bool(
+                resolved_matches
+                and resolved_matches[0].source
+                not in {
+                    "exact-query",
+                    "exact-properties",
+                    "unique-structural-candidate",
+                }
+            )
 
             recovering = (
                 preconditions_satisfied and recovery_step_key == step_key
             )
-            controller_step = self._controller_step(step)
+            controller_step = self._controller_step(step, observed_target)
             grounding = self.controller.perception.resolve(
                 observation,
                 controller_step.stable_target,
                 observed_target=observed_target,
+                semantic_confidence=semantic_confidence,
+                semantic_bounds=(
+                    resolved[0].bounds if resolved and graph_grounded else None
+                ),
+                semantic_perception_confidence=semantic_perception_confidence,
+                semantic_role=resolved[0].role if resolved else "control",
             )
             blocked = any(
                 graph.blockers_of(entity.entity_id) for entity in resolved
@@ -250,7 +294,7 @@ class ExecutionCoordinator:
             next_world = world
             monitor_observations = 0
             advances_step = (
-                decision.action.target_id == step.target.semantic_name
+                decision.action.target_id == controller_step.stable_target
                 and decision.action.kind == step.action
             )
             observation_budget = (
@@ -290,7 +334,7 @@ class ExecutionCoordinator:
                 # Supervisor evidence takes precedence and works even when the
                 # planner query could not resolve the target before acting.
                 learned = self.controller.learn_verified_action(
-                    step.target.semantic_name,
+                    controller_step.stable_target,
                     observation,
                     decision.action,
                     resolved[0].bounds if resolved else decision.bounds,
@@ -313,7 +357,7 @@ class ExecutionCoordinator:
                 # attempt instead of repeating the same reflex indefinitely.
                 if decision.path == "fast_path":
                     anchor_invalidated = self.controller.perception.anchors.invalidate(
-                        step.target.semantic_name,
+                        controller_step.stable_target,
                         evidence.failure_category or "action-monitor-rejected",
                     )
                 recovery_step_key = step_key
@@ -323,6 +367,14 @@ class ExecutionCoordinator:
                 plan_revision=plans_created,
                 plan_step_id=step.step_id,
                 semantic_target=step.target.semantic_name,
+                observed_target=observed_target,
+                semantic_grounding_confidence=semantic_confidence,
+                semantic_grounding_source=(
+                    resolved_matches[0].source if resolved_matches else None
+                ),
+                semantic_grounding_evidence=(
+                    resolved_matches[0].evidence if resolved_matches else None
+                ),
                 action=decision.action,
                 confidence=decision.confidence,
                 path=decision.path,
@@ -374,7 +426,7 @@ class ExecutionCoordinator:
                         observer.plan_created(plans_created, plan)
             elif not decision.epistemic:
                 task_attempt = (
-                    decision.action.target_id == step.target.semantic_name
+                    decision.action.target_id == controller_step.stable_target
                     and decision.action.kind == step.action
                 )
                 stalled = not evidence.visual_response_observed
