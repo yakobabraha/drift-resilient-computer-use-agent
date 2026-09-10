@@ -12,6 +12,7 @@ from .access_environment import (
     NorthwindCustomerEnvironment,
     NorthwindCustomerPlanner,
 )
+from .access_drift import AccessDriftConfig, AccessDriftType
 from .affordance_integration import (
     AffordanceIntegrationResult,
     EdgeBasedUIObjectDetector,
@@ -65,6 +66,7 @@ from .northwind_order import (
     NorthwindOrderEnvironment,
     NorthwindOrderEvaluation,
     NorthwindOrderEvaluator,
+    NorthwindOrderFieldLayout,
     NorthwindOrderPlanner,
     NorthwindOrderRequest,
 )
@@ -84,6 +86,8 @@ from .semantic_grounding import SemanticEntityMatch, SemanticEntityResolver
 from .world_model import StructuralMediator, StructuralWorldModel
 
 __all__ = [
+    "AccessDriftConfig",
+    "AccessDriftType",
     "AccessDatabaseReader",
     "AccessDesktopEnvironment",
     "GeneralPlanDecision",
@@ -97,6 +101,7 @@ __all__ = [
     "NorthwindOrderEnvironment",
     "NorthwindOrderEvaluation",
     "NorthwindOrderEvaluator",
+    "NorthwindOrderFieldLayout",
     "NorthwindOrderPlanner",
     "NorthwindOrderRequest",
     "OpenAIGeneralPlanner",

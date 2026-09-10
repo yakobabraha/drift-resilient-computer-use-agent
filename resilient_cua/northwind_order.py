@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import shutil
+import tempfile
 import time
 from typing import Any, Mapping
 
+from .access_drift import AccessDriftConfig, AccessDriftType
 from .access_environment import AccessDesktopEnvironment
 from .hierarchy import HierarchyNodeKind
 from .models import ActionType, DOMNode, Rect
@@ -76,6 +79,18 @@ class NorthwindOrderEvaluation:
     mismatches: Mapping[str, tuple[str, str]]
 
 
+@dataclass(frozen=True)
+class NorthwindOrderFieldLayout:
+    """One resolved form field after deterministic drift is applied."""
+
+    field: str
+    control_name: str
+    label_text: str
+    left: int
+    top: int
+    width: int = 3000
+
+
 class NorthwindOrderEvaluator:
     """Compare durable database state with benchmark-owned expectations."""
 
@@ -131,7 +146,17 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
 
     MAIN_FORM = "ResilientOrderEntry"
     DETAIL_FORM = "ResilientOrderLines"
+    REFERENCE_FORM = "ResilientReferenceLine"
     STATE_NODE_ID = "northwind.order_state"
+
+    _LABEL_VARIANTS = {
+        "CustomerID": ("Customer code", "Client ID", "Account reference"),
+        "EmployeeID": ("Employee number", "Staff ID", "Handler"),
+        "ShipVia": ("Carrier ID", "Delivery service", "Courier"),
+        "ProductID": ("Product code", "Item ID", "Stock item"),
+        "UnitPrice": ("Price per unit", "Item price", "Rate"),
+        "Quantity": ("Units", "Item count", "Amount"),
+    }
 
     def __init__(
         self,
@@ -142,10 +167,12 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         action_settle_ms: int = 400,
         mask_control_identity: bool = False,
         expose_database_state: bool = False,
+        drift: AccessDriftConfig | None = None,
     ) -> None:
         self.request = request
         self.baseline_max_order_id = 0
         self.mask_control_identity = mask_control_identity
+        self.drift = drift or AccessDriftConfig()
         super().__init__(
             source_database,
             working_database=working_database,
@@ -193,6 +220,77 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
             )
         return tuple(masked)
 
+    def _observation_metadata(self) -> Mapping[str, Any]:
+        return self.drift.metadata()
+
+    def _label(self, field: str, stable_text: str) -> str:
+        if not self.drift.has(AccessDriftType.LABEL):
+            return stable_text
+        return self._LABEL_VARIANTS[field][self.drift.intensity - 1]
+
+    def _field_width(self, field: str, stable_width: int) -> int:
+        if not self.drift.has(AccessDriftType.RESIZE):
+            return stable_width
+        unit = 400 if stable_width >= 3000 else 200
+        direction = self.drift.choose((-1, 1), f"field-width:{field}")
+        return stable_width + direction * unit * self.drift.intensity
+
+    def resolved_field_layout(self) -> Mapping[str, tuple[NorthwindOrderFieldLayout, ...]]:
+        """Return the reproducible field layout used to construct the forms."""
+
+        main_dx = main_dy = detail_dx = 0
+        if self.drift.has(AccessDriftType.RELOCATION):
+            main_dx = self.drift.choose((650, 900, 1150), "main-x") * self.drift.intensity
+            main_dy = self.drift.choose((180, 260, 340), "main-y") * self.drift.intensity
+            detail_dx = self.drift.choose((300, 450, 600), "detail-x") * self.drift.intensity
+
+        main = (
+            NorthwindOrderFieldLayout(
+                "CustomerID",
+                "txtCustomerID",
+                self._label("CustomerID", "Customer ID"),
+                500 + main_dx,
+                500 + main_dy,
+                self._field_width("CustomerID", 3000),
+            ),
+            NorthwindOrderFieldLayout(
+                "EmployeeID",
+                "txtEmployeeID",
+                self._label("EmployeeID", "Employee ID"),
+                500 + main_dx,
+                1050 + main_dy,
+                self._field_width("EmployeeID", 3000),
+            ),
+            NorthwindOrderFieldLayout(
+                "ShipVia",
+                "txtShipVia",
+                self._label("ShipVia", "Shipper ID"),
+                500 + main_dx,
+                1600 + main_dy,
+                self._field_width("ShipVia", 3000),
+            ),
+        )
+        details_by_field = {
+            "ProductID": ("txtProductID", self._label("ProductID", "Product ID")),
+            "UnitPrice": ("txtUnitPrice", self._label("UnitPrice", "Unit price")),
+            "Quantity": ("txtQuantity", self._label("Quantity", "Quantity")),
+        }
+        detail_order = tuple(details_by_field)
+        if self.drift.has(AccessDriftType.COLUMN_REORDER):
+            detail_order = self.drift.permute(detail_order, "detail-columns")
+        detail = tuple(
+            NorthwindOrderFieldLayout(
+                field,
+                details_by_field[field][0],
+                details_by_field[field][1],
+                (300, 3900, 7400)[index] + detail_dx,
+                300,
+                self._field_width(field, 1200),
+            )
+            for index, field in enumerate(detail_order)
+        )
+        return {"main": main, "detail": detail}
+
     @staticmethod
     def _scalar(database: Path, query: str) -> int:
         try:
@@ -221,11 +319,19 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
                 self.working_database.unlink()
             access = win32com.client.DispatchEx("Access.Application")
             try:
-                access.ConvertAccessProject(
-                    str(self.source_database),
-                    str(self.working_database),
-                    12,
-                )
+                # Access may update bookkeeping bytes merely by opening a
+                # legacy MDB for conversion. Stage a second disposable source
+                # so the repository-owned benchmark file is never opened.
+                with tempfile.TemporaryDirectory(
+                    prefix="resilient-cua-mdb-source-"
+                ) as staging_directory:
+                    staged_source = Path(staging_directory) / self.source_database.name
+                    shutil.copy2(self.source_database, staged_source)
+                    access.ConvertAccessProject(
+                        str(staged_source),
+                        str(self.working_database),
+                        12,
+                    )
             finally:
                 access.Quit()
         else:
@@ -272,6 +378,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         left: int,
         top: int,
         width: int = 3000,
+        properties: Mapping[str, Any] | None = None,
     ) -> None:
         label = access.CreateControl(
             form_name, 100, 0, "", "", left, top, 1800, 330
@@ -288,12 +395,60 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
             ("StatusBarText", label_text),
         ):
             NorthwindOrderEnvironment._set_control_property(editor, name, value)
+        for name, value in (properties or {}).items():
+            NorthwindOrderEnvironment._set_control_property(editor, name, value)
+
+    def _prepare_reference_form(
+        self,
+        access: Any,
+        detail_layout: tuple[NorthwindOrderFieldLayout, ...],
+    ) -> None:
+        """Create a repeated, read-only order-line distractor."""
+
+        reference = self._create_form(access)
+        reference_name = reference.Name
+        reference.Caption = "Existing order line (read only)"
+        reference.DefaultView = 0
+        reference.AllowAdditions = False
+        reference.AllowEdits = False
+        reference.AllowDeletions = False
+        reference.NavigationButtons = False
+        reference.RecordSelectors = False
+        reference.Width = 13500
+        header = access.CreateControl(
+            reference_name, 100, 0, "", "", 300, 80, 5000, 330
+        )
+        self._set_control_property(header, "Caption", "Existing order line — read only")
+        reference_values = {"ProductID": "2", "UnitPrice": "19", "Quantity": "1"}
+        for item in detail_layout:
+            self._editor(
+                access,
+                reference_name,
+                field="",
+                control_name=f"ref{item.field}",
+                label_text=item.label_text,
+                left=item.left,
+                top=560,
+                width=item.width,
+                properties={
+                    "DefaultValue": reference_values[item.field],
+                    "Locked": True,
+                    "Enabled": False,
+                    "TabStop": False,
+                },
+            )
+        access.DoCmd.Close(2, reference_name, 1)
+        access.DoCmd.Rename(self.REFERENCE_FORM, 2, reference_name)
 
     def _prepare_order_forms(self, access: Any) -> None:
         ac_form = 2
         ac_save_yes = 1
         self._delete_form(access, self.MAIN_FORM)
         self._delete_form(access, self.DETAIL_FORM)
+        self._delete_form(access, self.REFERENCE_FORM)
+
+        layouts = self.resolved_field_layout()
+        detail_layout = layouts["detail"]
 
         detail = self._create_form(access)
         detail_name = detail.Name
@@ -304,39 +459,23 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         detail.AllowAdditions = True
         detail.AllowEdits = True
         detail.AllowDeletions = False
-        detail.Width = 11500
-        self._editor(
-            access,
-            detail_name,
-            field="ProductID",
-            control_name="txtProductID",
-            label_text="Product ID",
-            left=300,
-            top=300,
-            width=1200,
-        )
-        self._editor(
-            access,
-            detail_name,
-            field="UnitPrice",
-            control_name="txtUnitPrice",
-            label_text="Unit price",
-            left=3900,
-            top=300,
-            width=1200,
-        )
-        self._editor(
-            access,
-            detail_name,
-            field="Quantity",
-            control_name="txtQuantity",
-            label_text="Quantity",
-            left=7400,
-            top=300,
-            width=1200,
-        )
+        detail.Width = 13500
+        for item in detail_layout:
+            self._editor(
+                access,
+                detail_name,
+                field=item.field,
+                control_name=item.control_name,
+                label_text=item.label_text,
+                left=item.left,
+                top=item.top,
+                width=item.width,
+            )
         access.DoCmd.Close(ac_form, detail_name, ac_save_yes)
         access.DoCmd.Rename(self.DETAIL_FORM, ac_form, detail_name)
+
+        if self.drift.has(AccessDriftType.EXTRA_ROW):
+            self._prepare_reference_form(access, detail_layout)
 
         main = self._create_form(access)
         main_name = main.Name
@@ -347,36 +486,32 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         main.AllowAdditions = True
         main.AllowEdits = True
         main.AllowDeletions = False
-        main.Width = 12500
-        self._editor(
-            access,
-            main_name,
-            field="CustomerID",
-            control_name="txtCustomerID",
-            label_text="Customer ID",
-            left=500,
-            top=500,
-        )
-        self._editor(
-            access,
-            main_name,
-            field="EmployeeID",
-            control_name="txtEmployeeID",
-            label_text="Employee ID",
-            left=500,
-            top=1050,
-        )
-        self._editor(
-            access,
-            main_name,
-            field="ShipVia",
-            control_name="txtShipVia",
-            label_text="Shipper ID",
-            left=500,
-            top=1600,
-        )
+        main.Width = 14500
+        for item in layouts["main"]:
+            self._editor(
+                access,
+                main_name,
+                field=item.field,
+                control_name=item.control_name,
+                label_text=item.label_text,
+                left=item.left,
+                top=item.top,
+                width=item.width,
+            )
+        relocation_y = max(item.top for item in layouts["main"]) - 1600
+        subform_top = 2500 + relocation_y
+        if self.drift.has(AccessDriftType.EXTRA_ROW):
+            reference_subform = access.CreateControl(
+                main_name, 112, 0, "", "", 500, subform_top, 12500, 1700
+            )
+            for name, value in (
+                ("Name", "subReferenceLine"),
+                ("SourceObject", f"Form.{self.REFERENCE_FORM}"),
+            ):
+                self._set_control_property(reference_subform, name, value)
+            subform_top += 1950
         subform = access.CreateControl(
-            main_name, 112, 0, "", "", 500, 2500, 11200, 2400
+            main_name, 112, 0, "", "", 500, subform_top, 13000, 2400
         )
         for name, value in (
             ("Name", "subOrderDetails"),
@@ -497,6 +632,7 @@ class NorthwindOrderPlanner:
         query = EntityQuery(
             semantic_id,
             role="textbox",
+            enabled=True,
             description=description,
             contexts=contexts,
         )
@@ -640,6 +776,7 @@ class NorthwindOrderPlanner:
                         EntityQuery(
                             specification[1],
                             role="textbox",
+                            enabled=True,
                             description=specification[3],
                             contexts=specification[4],
                         ),

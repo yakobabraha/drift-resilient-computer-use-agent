@@ -432,25 +432,37 @@ class AccessDesktopEnvironment:
         rgb = bgra[:, :, :3][:, :, ::-1].copy()
         return rgb, (monitor["left"], monitor["top"])
 
+    def _observation_metadata(self) -> Mapping[str, Any]:
+        """Application-specific metadata added to every observation.
+
+        The generic driver reports a stable UI. Controlled benchmark
+        subclasses can override this hook to expose perturbation provenance
+        without coupling the driver to one drift implementation.
+        """
+
+        return {}
+
     def observe(self) -> Observation:
         screenshot, origin = self._screenshot()
         height, width = screenshot.shape[:2]
         nodes = list(self._uia_nodes(origin, (width, height)))
         if self.state_provider is not None:
             nodes.extend(self.state_provider(self.working_database))
+        metadata = {
+            "backend": "access-uia",
+            "structural_fast_path": True,
+            "title": self._window.window_text() if self._window is not None else "Access",
+            "window_origin": origin,
+            "working_database": str(self.working_database),
+            "perturbed": False,
+        }
+        metadata.update(self._observation_metadata())
         return Observation(
             screenshot=screenshot,
             dom=tuple(nodes),
             timestamp=time.perf_counter(),
             step_index=self._step_index,
-            metadata={
-                "backend": "access-uia",
-                "structural_fast_path": True,
-                "title": self._window.window_text() if self._window is not None else "Access",
-                "window_origin": origin,
-                "working_database": str(self.working_database),
-                "perturbed": False,
-            },
+            metadata=metadata,
         )
 
     def _screen_point(self, point: tuple[int, int]) -> tuple[int, int]:

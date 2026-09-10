@@ -80,6 +80,31 @@ The `--expected-order-json` argument belongs exclusively to the private test
 oracle. It is deliberately not included in the `Goal`, planner context,
 environment observations, or action monitor.
 
+### Deterministic Access drift
+
+The same controlled form can be perturbed without changing the agent:
+
+```powershell
+.venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --drift relocation,label,column-reorder `
+  --drift-seed 17 `
+  --drift-intensity 2
+```
+
+The supported modes are:
+
+- `relocation`: shifts complete label/editor groups to new coordinates;
+- `label`: changes both visible labels and accessible control descriptions;
+- `column-reorder`: deterministically permutes the detail-field columns;
+- `extra-row`: adds a disabled historical line with the same field semantics;
+- `resize`: changes editor widths while retaining their semantic bindings; and
+- `all`: enables every mode.
+
+Modes can be comma-separated. A seed and intensity reproduce exactly the same
+field positions, labels, and column order. The environment includes
+`perturbed`, `drift_modes`, `drift_seed`, and `drift_intensity` in observation
+metadata so the evaluator can calculate perturbation-specific action success.
+
 ### Deterministic comparison baseline
 
 The older runner retains `NorthwindOrderPlanner` and an agent-visible database
@@ -129,5 +154,5 @@ and `Order Details` tables. It validates desktop perception, hierarchy and
 scene-graph grounding, whole-plan execution, resume-aware replanning, action
 monitoring, database postconditions, and anchor learning in a real application.
 The older one-field customer-city workflow remains available as a smaller
-diagnostic baseline. Batch orders, deliberate UI drift injection, and PiP
+diagnostic baseline. Batch orders, systematic drift-matrix evaluation, and PiP
 isolation remain later experiments.

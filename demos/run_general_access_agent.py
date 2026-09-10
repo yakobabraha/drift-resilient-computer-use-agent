@@ -9,6 +9,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from resilient_cua.access_drift import AccessDriftConfig
 from resilient_cua.agent import HierarchicalHybridAgent
 from resilient_cua.affordance_integration import HybridAffordanceIntegrator
 from resilient_cua.config import AgentConfig
@@ -86,6 +87,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--threshold", type=float, default=0.25)
     parser.add_argument("--settle-ms", type=int, default=100)
     parser.add_argument(
+        "--drift",
+        default="none",
+        help=(
+            "Comma-separated Access drift: relocation, label, column-reorder, "
+            "extra-row, resize, or all."
+        ),
+    )
+    parser.add_argument("--drift-seed", type=int, default=17)
+    parser.add_argument("--drift-intensity", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument(
         "--expected-order-json",
         default=json.dumps(DEFAULT_EXPECTED),
         help=(
@@ -122,6 +133,14 @@ def main() -> int:
     load_dotenv(root / ".env")
     if not os.getenv("OPENAI_API_KEY"):
         raise SystemExit("OPENAI_API_KEY is missing; add it to .env")
+    try:
+        drift = AccessDriftConfig.parse(
+            args.drift,
+            seed=args.drift_seed,
+            intensity=args.drift_intensity,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     # This is the complete agent input. The benchmark oracle below is kept out
     # of both the Goal and the Environment observation stream.
@@ -146,6 +165,7 @@ def main() -> int:
         action_settle_ms=args.settle_ms,
         mask_control_identity=not args.expose_control_identity,
         expose_database_state=False,
+        drift=drift,
     )
     expected = _expected_order(args.expected_order_json)
 
@@ -154,6 +174,11 @@ def main() -> int:
     print("Agent-visible database oracle: disabled")
     print("Application-specific planner: disabled")
     print("Planner: general whole-plan planner")
+    print(
+        "Access drift: "
+        + (" + ".join(drift.names) if drift.enabled else "none")
+        + f" (seed={drift.seed}, intensity={drift.intensity})"
+    )
     print(
         "Interface identity: "
         + ("exposed (ablation)" if args.expose_control_identity else "masked")

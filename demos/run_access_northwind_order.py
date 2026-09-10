@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from resilient_cua.access_drift import AccessDriftConfig
 from resilient_cua.agent import HierarchicalHybridAgent
 from resilient_cua.affordance_integration import HybridAffordanceIntegrator
 from resilient_cua.config import AgentConfig
@@ -50,6 +51,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--unit-price", default="18")
     parser.add_argument("--settle-ms", type=int, default=400)
     parser.add_argument(
+        "--drift",
+        default="none",
+        help=(
+            "Comma-separated Access drift: relocation, label, column-reorder, "
+            "extra-row, resize, or all."
+        ),
+    )
+    parser.add_argument("--drift-seed", type=int, default=17)
+    parser.add_argument("--drift-intensity", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument(
         "--structural-only",
         action="store_true",
         help="Disable visual UI-object detection for an ablation run.",
@@ -69,6 +80,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = _parser().parse_args()
+    try:
+        drift = AccessDriftConfig.parse(
+            args.drift,
+            seed=args.drift_seed,
+            intensity=args.drift_intensity,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     request = NorthwindOrderRequest(
         customer_id=args.customer_id,
         employee_id=args.employee_id,
@@ -98,10 +117,16 @@ def main() -> int:
         action_settle_ms=args.settle_ms,
         mask_control_identity=not args.expose_control_identity,
         expose_database_state=True,
+        drift=drift,
     )
     print(f"Source database (never modified): {args.database.resolve()}")
     print(f"Goal: {planner.goal(request).instruction}")
     print(f"Recovery reasoner: OpenAI vision ({controller.reasoner.model})")
+    print(
+        "Access drift: "
+        + (" + ".join(drift.names) if drift.enabled else "none")
+        + f" (seed={drift.seed}, intensity={drift.intensity})"
+    )
     print(
         "Perception: "
         + ("UI Automation only" if args.structural_only else "UIA + visual UI objects")

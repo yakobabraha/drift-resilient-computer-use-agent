@@ -404,6 +404,10 @@ class GeneralPlanValidator:
             kind=HierarchyNodeKind.CONTROL,
             role=None if spec.target_entity_id else spec.target_role,
             observed_name=None if spec.target_entity_id else spec.observed_target,
+            # Every executable target must currently accept input. This also
+            # lets hierarchy context distinguish an editable row from a
+            # visually identical disabled/read-only distractor row.
+            enabled=True,
             contexts=tuple(
                 context.to_query() for context in spec.target_contexts
             ),

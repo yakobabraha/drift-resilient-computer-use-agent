@@ -107,6 +107,28 @@ and verify the durable result independently through a read-only database query.
 .venv\Scripts\python.exe demos\run_general_access_agent.py
 ```
 
+The Access fixture also accepts deterministic drift profiles. Modes can be
+combined and are reproduced from the same seed and intensity:
+
+```powershell
+.venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --drift relocation,label,column-reorder `
+  --drift-seed 17 `
+  --drift-intensity 2
+
+.venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --drift extra-row,resize
+```
+
+Supported modes are `relocation`, `label`, `column-reorder`, `extra-row`, and
+`resize`; `all` enables all five. Relocation moves complete label/editor groups,
+column reordering permutes the order-line fields without changing their data
+bindings, label drift changes both visible and accessible wording, and resize
+changes editor widths. The extra-row mode adds a disabled historical order-line
+distractor without inserting an additional database record.
+Every observation records the active modes, seed, intensity, and
+`perturbed=true` for later perturbation-specific evaluation.
+
 That runner gives `OpenAIGeneralPlanner` only the natural-language instruction
 and the current Semantic Scene Graph. It does not instantiate
 `NorthwindOrderPlanner`, pass a structured order request, or expose the private
