@@ -2,18 +2,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from threading import Barrier
+from types import SimpleNamespace
 
 import numpy as np
 
 from resilient_cua.affordance_integration import (
     EdgeBasedUIObjectDetector,
     HybridAffordanceIntegrator,
+    OmniParserUIObjectDetector,
     Percept,
     PerceptModality,
+    RapidOCRSensor,
     StructuralPerceptionSensor,
     TesseractOCRSensor,
 )
 from resilient_cua.config import AgentConfig
+from resilient_cua.hierarchy import HierarchyNodeKind
 from resilient_cua.models import DOMNode, Observation, Rect
 from resilient_cua.perception import AnchorCache, DOMTransducer, HybridPerception
 from resilient_cua.world_model import StructuralMediator
@@ -455,6 +459,100 @@ def test_edge_detector_keeps_thin_native_textbox_frame_before_downsampling() -> 
         and percept.bounds.y + percept.bounds.height >= 84
         for percept in frames
     )
+
+
+def test_rapidocr_sensor_converts_neural_line_boxes_to_text_percepts() -> None:
+    result = SimpleNamespace(
+        boxes=np.asarray(
+            [
+                [[12, 20], [92, 20], [92, 36], [12, 36]],
+                [[10, 60], [55, 60], [55, 75], [10, 75]],
+            ],
+            dtype=np.float32,
+        ),
+        txts=("Client ID", "low confidence"),
+        scores=(0.94, 0.2),
+    )
+
+    percepts = RapidOCRSensor.parse_result(
+        result,
+        width=180,
+        height=120,
+        minimum_confidence=0.5,
+    )
+
+    assert len(percepts) == 1
+    assert percepts[0].modality == PerceptModality.TEXT
+    assert percepts[0].text == "Client ID"
+    assert percepts[0].bounds == Rect(12, 20, 80, 16)
+    assert percepts[0].confidence == 0.94
+
+
+def test_omniparser_detector_parses_normalized_interactive_boxes() -> None:
+    payload = (
+        "ignored annotation\n"
+        "icon 0: {'type': 'input field', 'bbox': [0.25, 0.2, 0.75, 0.4], "
+        "'interactivity': True, 'confidence': 0.88}\n"
+        "icon 1: {'type': 'text', 'bbox': [0.1, 0.7, 0.3, 0.8], "
+        "'interactivity': False}"
+    )
+
+    percepts = OmniParserUIObjectDetector.parse_result(
+        payload,
+        width=200,
+        height=100,
+    )
+
+    assert len(percepts) == 1
+    assert percepts[0].role == "textbox"
+    assert percepts[0].bounds == Rect(50, 20, 100, 20)
+    assert percepts[0].confidence == 0.88
+
+
+def test_visual_frame_and_independent_ocr_label_form_contextual_field_group() -> None:
+    visual = _StaticSensor(
+        "ui-object-model",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "visual-client-input",
+                PerceptModality.VISUAL,
+                Rect(150, 30, 100, 28),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+        ),
+    )
+    ocr = _StaticSensor(
+        "neural-ocr",
+        PerceptModality.TEXT,
+        (
+            _percept(
+                "ocr-client-label",
+                PerceptModality.TEXT,
+                Rect(50, 35, 70, 18),
+                source="neural-ocr",
+                role="text",
+                text="Client ID",
+            ),
+        ),
+    )
+    mediator = StructuralMediator(
+        affordance_integrator=HybridAffordanceIntegrator(
+            (visual, ocr),
+            parallel=True,
+        )
+    )
+
+    world = mediator.analyze(
+        _observation(screenshot=np.full((100, 300, 3), 255, dtype=np.uint8))
+    )
+
+    fields = world.hierarchy.find(kind=HierarchyNodeKind.FIELD_GROUP)
+    assert len(fields) == 1
+    assert fields[0].name == "Client ID"
+    assert fields[0].attributes["grouping-rule"] == "same-row-proximity"
+    assert len(fields[0].child_ids) == 2
 
 
 def test_tesseract_tsv_parser_produces_word_percepts() -> None:

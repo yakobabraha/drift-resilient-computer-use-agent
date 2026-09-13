@@ -9,7 +9,11 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from resilient_cua.agent import HierarchicalHybridAgent
-from resilient_cua.affordance_integration import HybridAffordanceIntegrator
+from resilient_cua.affordance_integration import (
+    HybridAffordanceIntegrator,
+    SensorUnavailable,
+    build_hybrid_sensor_suite,
+)
 from resilient_cua.batch_invoice import (
     InvoiceBatchInputError,
     InvoiceBatchItem,
@@ -80,6 +84,28 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use structural bootstrap and make no API calls.",
     )
+    parser.add_argument(
+        "--structural-only",
+        action="store_true",
+        help="Ablation: bypass screenshot UI-object detection and OCR.",
+    )
+    parser.add_argument(
+        "--ui-detector",
+        choices=("edge", "omniparser"),
+        default=os.getenv("RESILIENT_CUA_UI_DETECTOR", "edge"),
+        help="Screenshot UI-object detector used during cold/uncertain perception.",
+    )
+    parser.add_argument(
+        "--ocr-backend",
+        choices=("rapidocr", "tesseract"),
+        default=os.getenv("RESILIENT_CUA_OCR_BACKEND", "rapidocr"),
+        help="Screenshot OCR used during cold/uncertain perception.",
+    )
+    parser.add_argument(
+        "--omniparser-endpoint",
+        default=os.getenv("RESILIENT_CUA_OMNIPARSER_ENDPOINT", ""),
+        help="Gradio endpoint used only with --ui-detector omniparser.",
+    )
     parser.add_argument("--headless", action="store_true")
     parser.add_argument(
         "--fail-fast",
@@ -114,12 +140,25 @@ def main() -> int:
     threshold = args.threshold
     if threshold is None:
         threshold = 0.25 if args.offline else 0.72
+    try:
+        perception_sensors = build_hybrid_sensor_suite(
+            structural_only=args.structural_only,
+            ui_detector=args.ui_detector,
+            ocr_backend=args.ocr_backend,
+            omniparser_endpoint=args.omniparser_endpoint,
+        )
+    except (SensorUnavailable, ValueError) as exc:
+        parser.error(str(exc))
     controller = HierarchicalHybridAgent(
         AgentConfig(confidence_threshold=threshold),
         reasoner=reasoner,
         structural_mediator=StructuralMediator(
             affordance_integrator=HybridAffordanceIntegrator(
-                prefer_structural_fast_path=True
+                perception_sensors,
+                parallel=True,
+                # Static structural-only is an explicit ablation. Normal runs
+                # use ExecutionCoordinator's cold/full -> warm/cheap schedule.
+                prefer_structural_fast_path=args.structural_only,
             )
         ),
     )
@@ -140,6 +179,11 @@ def main() -> int:
     print(f"Invoices: {len(items)}")
     print(f"Drift: {args.drift}")
     print(f"Threshold tau: {threshold:.2f}")
+    print(
+        "Perception sensors: "
+        + " + ".join(sensor.name for sensor in perception_sensors)
+        + (" (ablation)" if args.structural_only else " (adaptive)")
+    )
     print(
         "Mode:",
         "offline structural bootstrap" if args.offline else "OpenAI recovery",

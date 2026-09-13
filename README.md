@@ -313,15 +313,23 @@ teaches anchors and later invoices can report `visual-structural-fusion` and
 use the fast path. This is batch orchestration around the reusable agent, not
 invoice logic embedded in perception or grounding.
 
-The batch demo enables adaptive sensor scheduling for the DOM-rich Playwright
-environment and relies on ActionMonitor polling instead of a fixed browser
-delay. Anchor lookup first checks the last verified location directly and only
-runs vectorized regional matching when the layout actually moved. Full-screen
-visual reaction checks use a regular sample grid while retaining the exact
-target crop. On the included fixed-seed four-invoice batch, measured warm
-invoice wall-clock times were 867 ms, 866 ms, and 895 ms; timings depend on the
-host and browser. Use `--settle-ms` to add a conservative fixed delay for a
-slower remote application.
+The batch demo uses the same adaptive multimodal sensor schedule as the Access
+demo. On a cold cache, DOM structure, screenshot-based UI-object detection, and
+RapidOCR run together. After an invoice has been semantically verified, the
+environment is marked warm: later invoices use the cheap structural snapshot
+plus cached visual-anchor matching and do not run detector/OCR inference while
+confidence remains above tau. A confidence drop re-enables the full sensor
+ensemble before an action is accepted.
+
+ActionMonitor polling replaces a fixed browser delay. Anchor lookup first
+checks the last verified location directly and only runs vectorized regional
+matching when the layout actually moved. Full-screen visual reaction checks use
+a regular sample grid while retaining the exact target crop. On the included
+fixed-seed four-invoice batch, one measured run took 15.6 s for cold perception
+and 825 ms, 799 ms, and 783 ms for the three warm invoices; timings depend on
+the host and browser. Use `--settle-ms` to add a conservative fixed delay for a
+slower remote application. `--structural-only` disables UI detection and OCR
+for comparison experiments.
 
 ### Legacy static-task hybrid demo
 
@@ -355,15 +363,21 @@ Offline bootstrap uses threshold `0.25` by default and deliberately rejects
 
 Perception now has the explicit arbiter boundary described by the paper.
 `HybridAffordanceIntegrator` runs independent sensors in parallel and projects
-their outputs into a shared `Percept` representation. The default configuration
+their outputs into a shared `Percept` representation. The shared
+`build_hybrid_sensor_suite` factory is used by both Playwright and Access and
 contains:
 
 - `EdgeBasedUIObjectDetector`, a dependency-free local detector that reads
   rectangular UI-object geometry from screenshot pixels;
-- `TesseractOCRSensor`, a word-level OCR adapter that is enabled automatically
-  when the `tesseract` executable is installed; and
+- `RapidOCRSensor`, a local neural OCR adapter backed by ONNX models (the
+  `--ocr-backend tesseract` option selects `TesseractOCRSensor` instead); and
 - `StructuralPerceptionSensor`, an optional DOM/UIA adapter that contributes
   roles, enabled state, ancestry, and stable attributes when available.
+
+`--ui-detector omniparser --omniparser-endpoint <URL>` replaces the local edge
+detector with an external OmniParser-compatible service. This is optional; the
+local default keeps experiments reproducible and does not send screenshots to
+another service.
 
 The arbiter geometrically associates overlapping percepts, combines independent
 confidence, preserves source provenance, and marks role/text disagreements as
@@ -377,10 +391,9 @@ integration result for an observation. Consequently, the reflex, hierarchy,
 and Scene Graph are built from one normalized affordance interface instead of
 each interpreting raw environment nodes independently.
 
-Tesseract is optional because it is a system executable rather than a Python
-package. Without it, screenshot geometry and DOM/UIA still run in parallel;
-OCR-specific experiments should install Tesseract and confirm that
-`TesseractOCRSensor.available` is true.
+RapidOCR is the demo default and runs locally. Tesseract remains optional
+because it is a system executable rather than a Python package; experiments
+selecting it should confirm that `TesseractOCRSensor.available` is true.
 
 ### VLM-to-anchor self-healing
 

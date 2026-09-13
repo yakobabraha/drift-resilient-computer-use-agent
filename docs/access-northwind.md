@@ -30,12 +30,20 @@ the model planner to use those opaque IDs. It must request a semantic role and
 a context path, for example "Customer ID textbox within Order entry" or
 "Product ID textbox within row 1 of Order line."
 
-Perception combines two independent streams. Windows UI Automation contributes
-control roles and coarse bounds, while `EdgeBasedUIObjectDetector` finds the
-thin rectangular input frames directly in screenshot pixels. The fused
-affordances retain both source names and their confidence. This is the paper's
-Hybrid Affordance Integration pattern; `--structural-only` disables the pixel
-branch for an ablation run.
+Perception now combines three independent streams in parallel. Windows UI
+Automation contributes control roles and coarse bounds;
+`EdgeBasedUIObjectDetector` finds thin rectangular input frames directly in
+screenshot pixels; and the local neural `RapidOCRSensor` detects text lines,
+their pixel boxes, and recognition confidence from the same screenshot without
+reading UIA names. The arbiter geometrically aligns these percepts, retains
+their source provenance, and lowers confidence when their roles or text
+disagree. This is the paper's Hybrid Affordance Integration pattern;
+`--structural-only` disables both pixel streams for an ablation run.
+
+The local edge detector is the reproducible lightweight UI-object baseline.
+For custom/icon-heavy applications, `OmniParserUIObjectDetector` implements an
+optional learned detector client. It calls OmniParser with its internal OCR
+disabled so UI-object localization and OCR remain independent evidence streams.
 
 `VisualHierarchySynthesizer` then applies general Gestalt-style rules. A text
 label and compatible input on the same horizontal band become a `field_group`;
@@ -60,7 +68,13 @@ Requirements:
 
 - Windows with Microsoft Access installed;
 - `demos/Northwind.MDB`; and
-- the optional desktop dependencies.
+- the optional desktop and local perception dependencies.
+
+Install them into the repository virtual environment:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -e ".[access,perception,test]"
+```
 
 Set `OPENAI_API_KEY` for the general planner and vision recovery controller.
 The instruction and synthesized UI representation are sent to the configured
@@ -107,6 +121,24 @@ The trace prints fused confidence, visual-anchor confidence, and grounding
 path separately. A `fast_path` line is valid in this experiment only when
 `anchor-confidence >= 0.900`. Use `--episodes 1 --drift-from-episode 1` for a
 single directly drifted diagnostic run.
+
+At startup the runner prints the active sensor ensemble. The normal local mode
+must show:
+
+```text
+Perception sensors: dom-uia + edge-ui-detector + rapidocr (parallel)
+```
+
+To use a separately deployed learned OmniParser service instead of the edge
+baseline, install the client extra and provide its endpoint:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -e ".[omniparser]"
+.venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --ui-detector omniparser `
+  --omniparser-endpoint "http://127.0.0.1:7861" `
+  --drift relocation,label,column-reorder
+```
 
 The supported modes are:
 

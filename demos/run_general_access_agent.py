@@ -11,7 +11,11 @@ from dotenv import load_dotenv
 
 from resilient_cua.access_drift import AccessDriftConfig
 from resilient_cua.agent import HierarchicalHybridAgent
-from resilient_cua.affordance_integration import HybridAffordanceIntegrator
+from resilient_cua.affordance_integration import (
+    HybridAffordanceIntegrator,
+    SensorUnavailable,
+    build_hybrid_sensor_suite,
+)
 from resilient_cua.config import AgentConfig
 from resilient_cua.execution import ExecutionCoordinator, PlanExecutionTrace
 from resilient_cua.general_planner import (
@@ -134,7 +138,27 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--structural-only",
         action="store_true",
-        help="Ablation: disable screenshot-based UI-object detection.",
+        help="Ablation: disable screenshot-based UI-object detection and OCR.",
+    )
+    parser.add_argument(
+        "--ui-detector",
+        choices=("edge", "omniparser"),
+        default=os.getenv("RESILIENT_CUA_UI_DETECTOR", "edge"),
+        help=(
+            "Independent screenshot UI-object detector. 'edge' is the local "
+            "baseline; 'omniparser' uses a configured learned model service."
+        ),
+    )
+    parser.add_argument(
+        "--ocr-backend",
+        choices=("rapidocr", "tesseract"),
+        default=os.getenv("RESILIENT_CUA_OCR_BACKEND", "rapidocr"),
+        help="Independent screenshot OCR stream (default: local neural RapidOCR).",
+    )
+    parser.add_argument(
+        "--omniparser-endpoint",
+        default=os.getenv("RESILIENT_CUA_OMNIPARSER_ENDPOINT", ""),
+        help="Gradio endpoint used only with --ui-detector omniparser.",
     )
     return parser
 
@@ -147,6 +171,16 @@ def _expected_order(payload: str) -> dict[str, str]:
     if not isinstance(parsed, dict):
         raise SystemExit("--expected-order-json must be a JSON object")
     return {str(key): str(value) for key, value in parsed.items()}
+
+
+def _perception_sensors(args: argparse.Namespace):
+    """Build three independent streams from explicit experiment settings."""
+    return build_hybrid_sensor_suite(
+        structural_only=args.structural_only,
+        ui_detector=args.ui_detector,
+        ocr_backend=args.ocr_backend,
+        omniparser_endpoint=args.omniparser_endpoint,
+    )
 
 
 def main() -> int:
@@ -180,6 +214,10 @@ def main() -> int:
             reuse_validated_plans=True,
         ),
     )
+    try:
+        perception_sensors = _perception_sensors(args)
+    except SensorUnavailable as exc:
+        raise SystemExit(str(exc)) from exc
     controller = HierarchicalHybridAgent(
         AgentConfig(
             confidence_threshold=args.threshold,
@@ -189,6 +227,8 @@ def main() -> int:
         reasoner=OpenAIVisionReasoner(model=args.model),
         structural_mediator=StructuralMediator(
             affordance_integrator=HybridAffordanceIntegrator(
+                perception_sensors,
+                parallel=True,
                 prefer_structural_fast_path=args.structural_only
             )
         ),
@@ -211,6 +251,11 @@ def main() -> int:
     print("Agent-visible database oracle: disabled")
     print("Application-specific planner: disabled")
     print("Planner: general whole-plan planner")
+    print(
+        "Perception sensors: "
+        + " + ".join(sensor.name for sensor in perception_sensors)
+        + (" (ablation)" if args.structural_only else " (parallel)")
+    )
     print(
         f"Reflex policy: cached visual anchor confidence >= {args.threshold:.2f}"
     )

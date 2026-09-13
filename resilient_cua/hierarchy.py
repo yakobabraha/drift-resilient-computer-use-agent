@@ -273,6 +273,7 @@ class VisualHierarchySynthesizer:
             if current.parent_id in first_ancestors:
                 candidate = nodes[current.parent_id]
                 if candidate.kind in {
+                    HierarchyNodeKind.SCREEN,
                     HierarchyNodeKind.FORM,
                     HierarchyNodeKind.DIALOG,
                     HierarchyNodeKind.GROUP,

@@ -7,15 +7,20 @@ uncertainty-aware affordance interface for both reflex and structural loops.
 
 from __future__ import annotations
 
+import ast
 import csv
+import importlib.util
 import io
+import json
 import math
 import shutil
 import subprocess
+import tempfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Mapping, Protocol, Sequence
 
 import numpy as np
@@ -412,6 +417,186 @@ class EdgeBasedUIObjectDetector:
         )
 
 
+class OmniParserUIObjectDetector:
+    """Optional learned UI-object detector backed by an OmniParser service.
+
+    The service is invoked with its internal OCR disabled so this sensor stays
+    independent from the OCR stream required by Hybrid Affordance Integration.
+    It emits only screenshot-derived geometry and coarse widget roles. The
+    arbiter must still fuse these proposals with OCR or structural evidence
+    before they become trusted affordances.
+    """
+
+    name = "omniparser-ui-detector"
+    modality = PerceptModality.VISUAL
+
+    _ROLE_ALIASES = {
+        "button": "button",
+        "checkbox": "checkbox",
+        "combo box": "combobox",
+        "combobox": "combobox",
+        "dropdown": "combobox",
+        "input": "textbox",
+        "input field": "textbox",
+        "radio": "radio",
+        "slider": "slider",
+        "text box": "textbox",
+        "textbox": "textbox",
+        "toggle": "switch",
+    }
+
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        client: object | None = None,
+        box_threshold: float = 0.05,
+        iou_threshold: float = 0.1,
+        image_size: int = 640,
+    ) -> None:
+        if not endpoint.strip() and client is None:
+            raise ValueError("OmniParser endpoint must not be empty")
+        self.endpoint = endpoint.strip()
+        self._client = client
+        self.box_threshold = box_threshold
+        self.iou_threshold = iou_threshold
+        self.image_size = image_size
+
+    @property
+    def available(self) -> bool:
+        return self._client is not None or importlib.util.find_spec("gradio_client") is not None
+
+    @classmethod
+    def _records(cls, payload: object) -> tuple[Mapping[str, object], ...]:
+        if (
+            isinstance(payload, (tuple, list))
+            and len(payload) >= 2
+            and isinstance(payload[1], str)
+        ):
+            payload = payload[1]
+        if isinstance(payload, list) and all(isinstance(item, Mapping) for item in payload):
+            return tuple(payload)
+        if not isinstance(payload, str):
+            return ()
+        try:
+            decoded = json.loads(payload)
+            if isinstance(decoded, list):
+                return tuple(item for item in decoded if isinstance(item, Mapping))
+            if isinstance(decoded, Mapping):
+                return (decoded,)
+        except json.JSONDecodeError:
+            pass
+        records: list[Mapping[str, object]] = []
+        for line in payload.splitlines():
+            if "{" not in line or "}" not in line:
+                continue
+            candidate = line[line.index("{") : line.rindex("}") + 1]
+            try:
+                item = json.loads(candidate)
+            except json.JSONDecodeError:
+                try:
+                    item = ast.literal_eval(candidate)
+                except (SyntaxError, ValueError):
+                    continue
+            if isinstance(item, Mapping):
+                records.append(item)
+        return tuple(records)
+
+    @classmethod
+    def parse_result(
+        cls,
+        payload: object,
+        *,
+        width: int,
+        height: int,
+    ) -> tuple[Percept, ...]:
+        percepts: list[Percept] = []
+        for index, item in enumerate(cls._records(payload)):
+            if item.get("interactivity") is False:
+                continue
+            raw_box = item.get("bbox")
+            if not isinstance(raw_box, (list, tuple)) or len(raw_box) < 4:
+                continue
+            try:
+                left, top, right, bottom = (float(value) for value in raw_box[:4])
+            except (TypeError, ValueError):
+                continue
+            if max(abs(left), abs(top), abs(right), abs(bottom)) <= 1.5:
+                left, right = left * width, right * width
+                top, bottom = top * height, bottom * height
+            bounds = Rect(
+                int(round(min(left, right))),
+                int(round(min(top, bottom))),
+                max(1, int(round(abs(right - left)))),
+                max(1, int(round(abs(bottom - top)))),
+            ).clamp(width, height)
+            if bounds.width <= 0 or bounds.height <= 0:
+                continue
+            raw_type = _normalise(str(item.get("type", "")))
+            role = cls._ROLE_ALIASES.get(raw_type, "control")
+            try:
+                confidence = float(item.get("confidence", item.get("score", 0.75)))
+            except (TypeError, ValueError):
+                confidence = 0.75
+            percepts.append(
+                Percept(
+                    percept_id=f"omniparser:{index}",
+                    modality=cls.modality,
+                    bounds=bounds,
+                    confidence=max(0.0, min(1.0, confidence)),
+                    source=cls.name,
+                    role=role,
+                    attributes={"model-type": str(item.get("type", ""))},
+                )
+            )
+        return tuple(percepts)
+
+    def _get_client(self) -> object:
+        if self._client is not None:
+            return self._client
+        try:
+            from gradio_client import Client
+        except ImportError as error:
+            raise SensorUnavailable(
+                "OmniParser detection requires: pip install -e .[omniparser]"
+            ) from error
+        self._client = Client(self.endpoint)
+        return self._client
+
+    def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        if not self.available:
+            raise SensorUnavailable(
+                "OmniParser detection requires: pip install -e .[omniparser]"
+            )
+        try:
+            from gradio_client import handle_file
+        except ImportError as error:
+            raise SensorUnavailable(
+                "OmniParser detection requires: pip install -e .[omniparser]"
+            ) from error
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as stream:
+                temporary_path = Path(stream.name)
+                Image.fromarray(observation.screenshot.astype("uint8")).convert("RGB").save(
+                    stream, format="PNG"
+                )
+            result = self._get_client().predict(
+                image_input=handle_file(str(temporary_path)),
+                box_threshold=self.box_threshold,
+                iou_threshold=self.iou_threshold,
+                # OCR is deliberately a different parallel sensor.
+                use_paddleocr=False,
+                imgsz=self.image_size,
+                api_name="/process",
+            )
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+        height, width = observation.screenshot.shape[:2]
+        return self.parse_result(result, width=width, height=height)
+
+
 class TesseractOCRSensor:
     """Real OCR adapter using Tesseract's word-level TSV output."""
 
@@ -488,6 +673,155 @@ class TesseractOCRSensor:
             error = completed.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"Tesseract failed: {error}")
         return self.parse_tsv(completed.stdout.decode("utf-8", errors="replace"))
+
+
+class RapidOCRSensor:
+    """Local neural OCR sensor using RapidOCR's bundled ONNX models.
+
+    Unlike UIA names, its text and boxes come only from screenshot pixels. This
+    makes it an independent evidence stream for detecting structural/OCR
+    disagreement as required by the paper's perceptual arbiter.
+    """
+
+    name = "rapidocr"
+    modality = PerceptModality.TEXT
+
+    def __init__(
+        self,
+        *,
+        engine: object | None = None,
+        minimum_confidence: float = 0.5,
+    ) -> None:
+        if not 0.0 <= minimum_confidence <= 1.0:
+            raise ValueError("minimum_confidence must be in [0, 1]")
+        self._engine = engine
+        self.minimum_confidence = minimum_confidence
+
+    @property
+    def available(self) -> bool:
+        return self._engine is not None or (
+            importlib.util.find_spec("rapidocr") is not None
+            and importlib.util.find_spec("onnxruntime") is not None
+        )
+
+    def _get_engine(self) -> object:
+        if self._engine is not None:
+            return self._engine
+        try:
+            from rapidocr import RapidOCR
+        except ImportError as error:
+            raise SensorUnavailable(
+                "RapidOCR requires: pip install -e .[perception]"
+            ) from error
+        self._engine = RapidOCR()
+        return self._engine
+
+    @classmethod
+    def parse_result(
+        cls,
+        result: object,
+        *,
+        width: int,
+        height: int,
+        minimum_confidence: float = 0.5,
+    ) -> tuple[Percept, ...]:
+        boxes = getattr(result, "boxes", None)
+        texts = getattr(result, "txts", None)
+        scores = getattr(result, "scores", None)
+        if boxes is None or texts is None or scores is None:
+            return ()
+        percepts: list[Percept] = []
+        for index, (box, text, raw_confidence) in enumerate(zip(boxes, texts, scores)):
+            text = str(text).strip()
+            try:
+                points = np.asarray(box, dtype=np.float32).reshape(-1, 2)
+                confidence = float(raw_confidence)
+            except (TypeError, ValueError):
+                continue
+            if not text or confidence < minimum_confidence or points.size == 0:
+                continue
+            left = int(math.floor(float(points[:, 0].min())))
+            top = int(math.floor(float(points[:, 1].min())))
+            right = int(math.ceil(float(points[:, 0].max())))
+            bottom = int(math.ceil(float(points[:, 1].max())))
+            bounds = Rect(left, top, max(1, right - left), max(1, bottom - top)).clamp(
+                width, height
+            )
+            if bounds.width <= 0 or bounds.height <= 0:
+                continue
+            percepts.append(
+                Percept(
+                    percept_id=f"rapidocr:{index}",
+                    modality=cls.modality,
+                    bounds=bounds,
+                    confidence=max(0.0, min(1.0, confidence)),
+                    source=cls.name,
+                    role="text",
+                    text=text,
+                )
+            )
+        return tuple(percepts)
+
+    def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        if not self.available:
+            raise SensorUnavailable(
+                "RapidOCR requires: pip install -e .[perception]"
+            )
+        screenshot = observation.screenshot.astype("uint8")
+        # RapidOCR follows OpenCV's BGR convention for ndarray input.
+        model_input = screenshot[:, :, ::-1] if screenshot.ndim == 3 else screenshot
+        result = self._get_engine()(model_input)
+        height, width = screenshot.shape[:2]
+        return self.parse_result(
+            result,
+            width=width,
+            height=height,
+            minimum_confidence=self.minimum_confidence,
+        )
+
+
+def build_hybrid_sensor_suite(
+    *,
+    structural_only: bool = False,
+    ui_detector: str = "edge",
+    ocr_backend: str = "rapidocr",
+    omniparser_endpoint: str = "",
+) -> tuple[PerceptionSensor, ...]:
+    """Build independent structural, screenshot-object, and OCR streams."""
+
+    structural = StructuralPerceptionSensor()
+    if structural_only:
+        return (structural,)
+
+    if ui_detector == "edge":
+        visual: PerceptionSensor = EdgeBasedUIObjectDetector()
+    elif ui_detector == "omniparser":
+        if not omniparser_endpoint.strip():
+            raise SensorUnavailable(
+                "OmniParser detection requires a non-empty service endpoint"
+            )
+        candidate = OmniParserUIObjectDetector(omniparser_endpoint)
+        if not candidate.available:
+            raise SensorUnavailable(
+                "OmniParser detection requires: pip install -e .[omniparser]"
+            )
+        visual = candidate
+    else:
+        raise ValueError(f"unsupported UI detector: {ui_detector}")
+
+    if ocr_backend == "rapidocr":
+        ocr: PerceptionSensor = RapidOCRSensor()
+        install_hint = "pip install -e .[perception]"
+    elif ocr_backend == "tesseract":
+        ocr = TesseractOCRSensor()
+        install_hint = "install the Tesseract executable and add it to PATH"
+    else:
+        raise ValueError(f"unsupported OCR backend: {ocr_backend}")
+    if not getattr(ocr, "available", False):
+        raise SensorUnavailable(
+            f"The requested OCR backend {ocr_backend!r} is unavailable; {install_hint}"
+        )
+    return (structural, visual, ocr)
 
 
 class HybridAffordanceIntegrator:
