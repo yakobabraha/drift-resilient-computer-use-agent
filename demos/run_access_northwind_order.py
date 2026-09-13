@@ -30,6 +30,9 @@ class ConsoleObserver:
             f"  {trace.plan_step_id}: grounded={trace.semantic_grounding_source}"
             f"({trace.semantic_grounding_evidence!r}, "
             f"{trace.semantic_grounding_confidence:.2f}), path={trace.path}, "
+            f"fused={trace.confidence:.3f}, "
+            f"anchor-confidence={trace.visual_anchor_confidence:.3f}, "
+            f"grounding-path={trace.grounding_reason}, "
             f"point={trace.action.point}, "
             f"command={trace.command_delivered}, visual={trace.visual_response_observed}, "
             f"semantic={trace.semantic_effect_observed}, accepted={trace.accepted}, "
@@ -50,6 +53,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--quantity", default="5")
     parser.add_argument("--unit-price", default="18")
     parser.add_argument("--settle-ms", type=int, default=400)
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.90,
+        help="Minimum cached visual-anchor confidence required by the reflex path.",
+    )
     parser.add_argument(
         "--drift",
         default="none",
@@ -102,7 +111,11 @@ def main() -> int:
     )
     planner = NorthwindOrderPlanner()
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=0.25, max_steps=30),
+        AgentConfig(
+            confidence_threshold=args.threshold,
+            require_visual_anchor_for_fast_path=True,
+            max_steps=30,
+        ),
         reasoner=OpenAIVisionReasoner(model=args.vlm_model),
         structural_mediator=StructuralMediator(
             affordance_integrator=HybridAffordanceIntegrator(
@@ -122,6 +135,9 @@ def main() -> int:
     print(f"Source database (never modified): {args.database.resolve()}")
     print(f"Goal: {planner.goal(request).instruction}")
     print(f"Recovery reasoner: OpenAI vision ({controller.reasoner.model})")
+    print(
+        f"Reflex policy: cached visual anchor confidence >= {args.threshold:.2f}"
+    )
     print(
         "Access drift: "
         + (" + ".join(drift.names) if drift.enabled else "none")

@@ -237,6 +237,7 @@ class GeneralPlannerConfig:
     request_timeout_seconds: float = 90.0
     max_output_tokens: int = 8_000
     reasoning_effort: Literal["minimal", "low", "medium", "high"] = "low"
+    reuse_validated_plans: bool = False
 
     def __post_init__(self) -> None:
         if self.max_entities < 1:
@@ -579,16 +580,71 @@ class OpenAIGeneralPlanner:
         self.validation_failures = 0
         self.last_latency_ms: float | None = None
         self.last_context_characters = 0
+        self.plan_cache_hits = 0
+        self.plan_cache_misses = 0
+        self._validated_plan_cache: dict[
+            tuple[str, str, tuple[tuple[str, str], ...]], Plan
+        ] = {}
+        self._episode_goal_key: tuple[
+            str, str, tuple[tuple[str, str], ...]
+        ] | None = None
+        self._episode_initial_plan: Plan | None = None
 
     @staticmethod
     def _usage_value(usage: Any, name: str) -> int:
         value = getattr(usage, name, 0) if usage is not None else 0
         return int(value or 0)
 
+    @staticmethod
+    def _goal_key(
+        goal: Goal,
+    ) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+        return (
+            _normalise(goal.name),
+            _normalise(goal.instruction),
+            tuple(
+                sorted(
+                    (_normalise(str(key)), _normalise(str(value)))
+                    for key, value in goal.parameters.items()
+                )
+            ),
+        )
+
+    @staticmethod
+    def _cached_plan_is_compatible(
+        plan: Plan,
+        graph: SemanticSceneGraph,
+    ) -> bool:
+        """Fail closed before applying a plan to a newly observed episode.
+
+        Coordinate and styling changes preserve a semantic query and therefore
+        permit reuse. If label/context drift prevents the first target or its
+        guards from resolving, System 2 must produce a plan for the new scene;
+        merely finding another control with the same role is not sufficient.
+        """
+        if not plan.steps:
+            return False
+        first = plan.steps[0]
+        return bool(
+            first.target.resolve_matches(graph)
+            and first.preconditions_satisfied(graph)
+        )
+
     def start_episode(self, goal: Goal) -> None:
-        del goal
         self.history.clear()
         self.replan_context = None
+        self._episode_goal_key = self._goal_key(goal)
+        self._episode_initial_plan = None
+
+    def finish_episode(self, goal: Goal, success: bool) -> None:
+        """Promote only a plan whose complete execution was verified."""
+        if not self.config.reuse_validated_plans:
+            return
+        key = self._goal_key(goal)
+        if success and self._episode_initial_plan is not None:
+            self._validated_plan_cache[key] = self._episode_initial_plan
+        elif not success:
+            self._validated_plan_cache.pop(key, None)
 
     def observe_outcome(self, trace: Any) -> None:
         self.history.append(
@@ -781,12 +837,32 @@ class OpenAIGeneralPlanner:
         return parsed
 
     def create_plan(self, goal: Goal, graph: SemanticSceneGraph) -> Plan:
+        key = self._goal_key(goal)
+        if self._episode_goal_key is None:
+            self._episode_goal_key = key
+        if self.config.reuse_validated_plans and self.replan_context is None:
+            cached = self._validated_plan_cache.get(key)
+            if cached is not None and self._cached_plan_is_compatible(cached, graph):
+                self.plan_cache_hits += 1
+                reused = Plan(
+                    goal,
+                    cached.steps,
+                    cached.planner_name,
+                    cached.goal_conditions,
+                )
+                self._episode_initial_plan = reused
+                return reused
+            self.plan_cache_misses += 1
+
         feedback: str | None = None
         last_error: GeneralPlanningError | None = None
         for _ in range(self.config.validation_retries + 1):
             decision = self._request(goal, graph, feedback)
             try:
-                return self.validator.validate(goal, graph, decision)
+                plan = self.validator.validate(goal, graph, decision)
+                if self.replan_context is None:
+                    self._episode_initial_plan = plan
+                return plan
             except GeneralPlanningError as exc:
                 self.validation_failures += 1
                 feedback = str(exc)
@@ -800,6 +876,9 @@ class OpenAIGeneralPlanner:
         remaining_plan: Plan,
         reason: str,
     ) -> Plan:
+        if self._episode_goal_key is not None:
+            self._validated_plan_cache.pop(self._episode_goal_key, None)
+        self._episode_initial_plan = None
         self.replan_context = {
             "reason": reason,
             "remaining_steps": self._remaining_payload(remaining_plan),

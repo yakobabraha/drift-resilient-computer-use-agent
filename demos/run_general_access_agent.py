@@ -30,7 +30,7 @@ from resilient_cua.world_model import StructuralMediator
 
 
 DEFAULT_INSTRUCTION = (
-    "Create a Northwind order for customer ALFKI, handled by employee 1, "
+    "Enter these infos into this Northwind order form for: customer ALFKI, handled by employee 1, "
     "shipped with shipper 1, containing 5 units of product 1 at 18 per unit."
 )
 DEFAULT_EXPECTED = {
@@ -61,7 +61,9 @@ class ConsoleObserver:
         print(
             f"  {trace.plan_step_id}: grounding={trace.semantic_grounding_source} "
             f"evidence={trace.semantic_grounding_evidence!r}, "
-            f"confidence={trace.confidence:.3f}, "
+            f"fused={trace.confidence:.3f}, "
+            f"anchor-confidence={trace.visual_anchor_confidence:.3f}, "
+            f"grounding-path={trace.grounding_reason}, "
             f"preconditions={trace.preconditions_satisfied}, path={trace.path}, "
             f"delivered={trace.command_delivered}, "
             f"visual={trace.visual_response_observed}, "
@@ -84,7 +86,27 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--working-copy", type=Path)
     parser.add_argument("--model", default=os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6"))
     parser.add_argument("--planner-model", default=os.getenv("RESILIENT_CUA_PLANNER_MODEL"))
-    parser.add_argument("--threshold", type=float, default=0.25)
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.90,
+        help="Minimum cached visual-anchor confidence required by the reflex path.",
+    )
+    parser.add_argument(
+        "--episodes",
+        type=int,
+        default=3,
+        help=(
+            "Repeated orders using one anchor cache. The default demonstrates "
+            "cold learning, drift repair, and repaired-cache reuse."
+        ),
+    )
+    parser.add_argument(
+        "--drift-from-episode",
+        type=int,
+        default=2,
+        help="First one-based episode that receives --drift (default: 2).",
+    )
     parser.add_argument("--settle-ms", type=int, default=100)
     parser.add_argument(
         "--drift",
@@ -129,6 +151,12 @@ def _expected_order(payload: str) -> dict[str, str]:
 
 def main() -> int:
     args = _parser().parse_args()
+    if args.episodes < 1:
+        raise SystemExit("--episodes must be at least 1")
+    if not 1 <= args.drift_from_episode <= args.episodes + 1:
+        raise SystemExit(
+            "--drift-from-episode must be between 1 and episodes + 1"
+        )
     root = Path(__file__).resolve().parents[1]
     load_dotenv(root / ".env")
     if not os.getenv("OPENAI_API_KEY"):
@@ -147,10 +175,17 @@ def main() -> int:
     goal = NaturalLanguageGoalInterpreter().interpret(args.instruction)
     planner = OpenAIGeneralPlanner(
         model=args.planner_model or args.model,
-        config=GeneralPlannerConfig(validation_retries=2),
+        config=GeneralPlannerConfig(
+            validation_retries=2,
+            reuse_validated_plans=True,
+        ),
     )
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=args.threshold, max_steps=40),
+        AgentConfig(
+            confidence_threshold=args.threshold,
+            require_visual_anchor_for_fast_path=True,
+            max_steps=40,
+        ),
         reasoner=OpenAIVisionReasoner(model=args.model),
         structural_mediator=StructuralMediator(
             affordance_integrator=HybridAffordanceIntegrator(
@@ -165,7 +200,9 @@ def main() -> int:
         action_settle_ms=args.settle_ms,
         mask_control_identity=not args.expose_control_identity,
         expose_database_state=False,
-        drift=drift,
+        # Each episode assigns its phase before reset. Starting stable ensures
+        # that the cache contains a pre-drift visual reference.
+        drift=AccessDriftConfig(),
     )
     expected = _expected_order(args.expected_order_json)
 
@@ -175,9 +212,13 @@ def main() -> int:
     print("Application-specific planner: disabled")
     print("Planner: general whole-plan planner")
     print(
-        "Access drift: "
+        f"Reflex policy: cached visual anchor confidence >= {args.threshold:.2f}"
+    )
+    print(
+        "Configured Access drift: "
         + (" + ".join(drift.names) if drift.enabled else "none")
-        + f" (seed={drift.seed}, intensity={drift.intensity})"
+        + f" (seed={drift.seed}, intensity={drift.intensity}, "
+        + f"from episode={args.drift_from_episode})"
     )
     print(
         "Interface identity: "
@@ -185,21 +226,59 @@ def main() -> int:
     )
 
     try:
-        result = ExecutionCoordinator(planner, controller).run(
-            environment,
-            goal,
-            observer=ConsoleObserver(),
-        )
-        durable_state = dict(environment.order_state())
-        oracle = NorthwindOrderEvaluator().evaluate(durable_state, expected)
-        print("Agent scene-graph result:", "SUCCESS" if result.success else "FAILED")
-        print("Durable database state:", durable_state)
-        print("Private benchmark oracle:", "PASS" if oracle.success else "FAIL")
-        if oracle.mismatches:
-            print("Oracle mismatches:", dict(oracle.mismatches))
-        print(f"Planner calls: {planner.calls}")
-        print(f"Vision recovery calls: {controller.reasoner.calls}")
-        return 0 if result.success and oracle.success else 1
+        coordinator = ExecutionCoordinator(planner, controller)
+        all_successful = True
+        for episode in range(1, args.episodes + 1):
+            drift_active = episode >= args.drift_from_episode
+            environment.drift = drift if drift_active else AccessDriftConfig()
+            phase = (
+                "stable/cold-cache learning"
+                if episode == 1 and not drift_active
+                else "drift detection and repair"
+                if episode == args.drift_from_episode and drift.enabled
+                else "repaired-cache reuse"
+                if drift_active and drift.enabled
+                else "stable-cache reuse"
+            )
+            planner_before = planner.calls
+            plan_cache_before = planner.plan_cache_hits
+            vision_before = controller.reasoner.calls
+            print(f"\nEpisode {episode}/{args.episodes}: {phase}", flush=True)
+            result = coordinator.run(
+                environment,
+                goal,
+                observer=ConsoleObserver(),
+            )
+            durable_state = dict(environment.order_state())
+            oracle = NorthwindOrderEvaluator().evaluate(durable_state, expected)
+            episode_success = result.success and oracle.success
+            all_successful = all_successful and episode_success
+            print(
+                "Episode scene-graph result:",
+                "SUCCESS" if result.success else "FAILED",
+            )
+            print("Durable database state:", durable_state)
+            print("Private benchmark oracle:", "PASS" if oracle.success else "FAIL")
+            if oracle.mismatches:
+                print("Oracle mismatches:", dict(oracle.mismatches))
+            print(f"Episode planner calls: {planner.calls - planner_before}")
+            print(
+                "Episode plan source: "
+                + (
+                    "validated-plan cache"
+                    if planner.plan_cache_hits > plan_cache_before
+                    else "System-2 planner"
+                )
+            )
+            print(
+                "Episode vision recovery calls: "
+                f"{controller.reasoner.calls - vision_before}"
+            )
+
+        print(f"\nTotal planner calls: {planner.calls}")
+        print(f"Validated plan cache hits: {planner.plan_cache_hits}")
+        print(f"Total vision recovery calls: {controller.reasoner.calls}")
+        return 0 if all_successful else 1
     except GeneralPlanningError as exc:
         print(f"Planning stopped safely: {exc}")
         return 2

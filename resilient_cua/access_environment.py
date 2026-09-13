@@ -10,6 +10,7 @@ action monitor, anchor cache, and execution coordinator remain unchanged.
 
 from __future__ import annotations
 
+import gc
 import re
 import shutil
 import tempfile
@@ -267,6 +268,7 @@ class AccessDesktopEnvironment:
         self.maximize = maximize
         self._access: Any | None = None
         self._window: Any | None = None
+        self._process_id: int | None = None
         self._task: Task | None = None
         self._step_index = 0
 
@@ -279,17 +281,94 @@ class AccessDesktopEnvironment:
 
     def _stop_application(self) -> None:
         access, self._access = self._access, None
+        process_id, self._process_id = getattr(self, "_process_id", None), None
         self._window = None
         if access is None:
             return
+        # Close every loaded form explicitly with acSaveNo. This is safe for
+        # the controlled fixture because record data is committed separately,
+        # and it also covers an exception that leaves Form1/Formular1 open in
+        # Design view.
+        try:
+            open_forms = [
+                str(access.Forms(index).Name)
+                for index in range(int(access.Forms.Count))
+            ]
+        except Exception:
+            open_forms = []
+        for form_name in reversed(open_forms):
+            try:
+                access.DoCmd.Close(2, form_name, 2)
+            except Exception:
+                pass
         try:
             access.CloseCurrentDatabase()
         except Exception:
             pass
         try:
-            access.Quit()
+            # acQuitSaveNone prevents a half-created design object (for
+            # example Access's locale-dependent ``Form1``/``Formular1``)
+            # from opening a modal Save As dialog during reset or cleanup.
+            # Runtime records are committed explicitly by execute().
+            access.Quit(2)
         except Exception:
             pass
+        finally:
+            # Office COM servers can remain as hidden -Embedding processes
+            # while cyclic automation wrappers are awaiting collection.
+            del access
+            gc.collect()
+        if process_id is not None:
+            self._ensure_process_stopped(process_id)
+
+    @staticmethod
+    def _ensure_process_stopped(process_id: int, timeout_ms: int = 2000) -> None:
+        """Reap only the isolated Access process owned by this environment."""
+
+        try:
+            import win32api
+            import win32con
+            import win32event
+
+            handle = win32api.OpenProcess(
+                win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE,
+                False,
+                process_id,
+            )
+        except Exception:
+            return
+        try:
+            if win32event.WaitForSingleObject(handle, timeout_ms) == win32event.WAIT_TIMEOUT:
+                win32api.TerminateProcess(handle, 0)
+                win32event.WaitForSingleObject(handle, timeout_ms)
+        except Exception:
+            pass
+        finally:
+            try:
+                win32api.CloseHandle(handle)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _persist_created_form(
+        access: Any,
+        temporary_name: str,
+        final_name: str,
+    ) -> None:
+        """Save, close, and rename a newly created Access form without UI.
+
+        ``CreateForm`` opens an unsaved design object whose generated name is
+        localized (for example ``Form1`` or ``Formular1``). Closing that object
+        with ``acSaveYes`` can display Access's modal Save As window. An
+        explicit save first makes the following ``acSaveNo`` close
+        non-interactive; the closed object can then be renamed deterministically.
+        """
+
+        ac_form = 2
+        ac_save_no = 2
+        access.DoCmd.Save(ac_form, temporary_name)
+        access.DoCmd.Close(ac_form, temporary_name, ac_save_no)
+        access.DoCmd.Rename(final_name, ac_form, temporary_name)
 
     def _prepare_working_copy(self) -> None:
         self.working_database.parent.mkdir(parents=True, exist_ok=True)
@@ -298,6 +377,7 @@ class AccessDesktopEnvironment:
     def _start_application(self) -> None:
         try:
             import win32com.client
+            import win32process
             from pywinauto import Desktop
         except ImportError as error:  # pragma: no cover - Windows dependency
             raise RuntimeError(
@@ -308,9 +388,10 @@ class AccessDesktopEnvironment:
         try:
             access.OpenCurrentDatabase(str(self.working_database))
             access.Visible = True
+            hwnd = int(access.hWndAccessApp())
+            self._process_id = int(win32process.GetWindowThreadProcessId(hwnd)[1])
             if self.setup_application is not None:
                 self.setup_application(access)
-            hwnd = int(access.hWndAccessApp())
             window = Desktop(backend="uia").window(handle=hwnd)
             window.wait("visible", timeout=20)
             if self.maximize:
@@ -319,10 +400,15 @@ class AccessDesktopEnvironment:
             self._access = access
             self._window = window
         except Exception:
+            process_id, self._process_id = self._process_id, None
             try:
-                access.Quit()
+                access.Quit(2)
             except Exception:
                 pass
+            del access
+            gc.collect()
+            if process_id is not None:
+                self._ensure_process_stopped(process_id)
             raise
 
     def reset(self, task: Task, seed: int = 0) -> Observation:
@@ -598,8 +684,18 @@ class AccessDesktopEnvironment:
     def close(self) -> None:
         self._stop_application()
         if self._temporary_directory is not None:
-            self._temporary_directory.cleanup()
-            self._temporary_directory = None
+            # Access can return from Quit just before its process releases the
+            # database handle. Give that short asynchronous shutdown a bounded
+            # grace period instead of failing cleanup with WinError 32.
+            for attempt in range(50):
+                try:
+                    self._temporary_directory.cleanup()
+                    self._temporary_directory = None
+                    break
+                except PermissionError:
+                    if attempt == 49:
+                        raise
+                    time.sleep(0.1)
 
     def __enter__(self) -> "AccessDesktopEnvironment":
         return self
@@ -684,7 +780,6 @@ class NorthwindCustomerEnvironment(AccessDesktopEnvironment):
 
     def _prepare_customer_form(self, access: Any) -> None:
         ac_form = 2
-        ac_save_yes = 1
         try:
             access.DoCmd.DeleteObject(ac_form, self.FORM_NAME)
         except Exception:
@@ -714,8 +809,7 @@ class NorthwindCustomerEnvironment(AccessDesktopEnvironment):
         self._create_labeled_editor(
             access, temporary_name, field="Email", row=3
         )
-        access.DoCmd.Close(ac_form, temporary_name, ac_save_yes)
-        access.DoCmd.Rename(self.FORM_NAME, ac_form, temporary_name)
+        self._persist_created_form(access, temporary_name, self.FORM_NAME)
         access.DoCmd.OpenForm(
             self.FORM_NAME,
         )

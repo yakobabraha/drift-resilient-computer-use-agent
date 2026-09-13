@@ -21,7 +21,15 @@ from resilient_cua.general_planner import (
 )
 from resilient_cua.hierarchy import HierarchyNodeKind
 from resilient_cua.models import Action, ActionType, DOMNode, Observation, Rect, Task
-from resilient_cua.planning import ConditionKind, Goal
+from resilient_cua.planning import (
+    Condition,
+    ConditionKind,
+    ContextQuery,
+    EntityQuery,
+    Goal,
+    Plan,
+    PlanStep,
+)
 from resilient_cua.scene_graph import (
     SceneEntity,
     SceneRelation,
@@ -317,12 +325,28 @@ def test_general_plan_uses_label_and_context_instead_of_access_id() -> None:
 
     assert query.entity_id is None
     assert query.kind == HierarchyNodeKind.CONTROL
-    assert query.anchor_key == "order.entry/order.customer"
+    assert query.anchor_key == "order.customer"
     assert matches[0].entity.entity_id == "access-opaque-input-8"
     assert matches[0].source == "graph-label+context"
     controller_step = ExecutionCoordinator._controller_step(plan.steps[0])
     assert controller_step.target == "Customer ID"
-    assert controller_step.stable_target == "order.entry/order.customer"
+    assert controller_step.stable_target == "order.customer"
+
+
+def test_anchor_identity_does_not_change_with_planner_context_wording() -> None:
+    contextual = EntityQuery(
+        "order.customer",
+        contexts=(
+            ContextQuery(
+                "order.entry",
+                kind=HierarchyNodeKind.FORM,
+                description="Order entry",
+            ),
+        ),
+    )
+    context_free = EntityQuery("order.customer")
+
+    assert contextual.anchor_key == context_free.anchor_key == "order.customer"
 
 
 def test_validator_relaxes_incorrect_context_only_for_unambiguous_target() -> None:
@@ -634,3 +658,68 @@ def test_general_planner_runs_one_whole_plan_without_per_action_replanning() -> 
     assert planner.calls == 1
     assert planner.history[0]["semantic_id"] == "project.name"
     assert planner.history[0]["accepted"] is True
+
+
+def test_successful_validated_plan_is_reused_on_identical_next_episode() -> None:
+    responses = _FakeResponses([_plan_decision()])
+    planner = OpenAIGeneralPlanner(
+        client=SimpleNamespace(responses=responses),
+        config=GeneralPlannerConfig(
+            validation_retries=0,
+            reuse_validated_plans=True,
+        ),
+    )
+    controller = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+    coordinator = ExecutionCoordinator(planner, controller)
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter Atlas into the project name field."
+    )
+
+    first = coordinator.run(_ProjectEnvironment(), goal)
+    second = coordinator.run(_ProjectEnvironment(), goal)
+
+    assert first.success and second.success
+    assert planner.calls == 1
+    assert planner.plan_cache_hits == 1
+    assert planner.plan_cache_misses == 1
+    assert second.plans_created == 1
+
+
+def test_cached_plan_is_rejected_when_label_drift_makes_target_ambiguous() -> None:
+    goal = Goal("enter-value", instruction="Enter Atlas in the original field")
+    target = EntityQuery(
+        "workspace.original",
+        role="textbox",
+        observed_name="Original field",
+        enabled=True,
+    )
+    plan = Plan(
+        goal,
+        (
+            PlanStep(
+                "enter-original",
+                ActionType.TYPE,
+                target,
+                "Atlas",
+                preconditions=(Condition(ConditionKind.EXISTS, target),),
+            ),
+        ),
+        "test-planner",
+    )
+    entities = {
+        "root": SceneEntity(
+            "root", HierarchyNodeKind.SCREEN, "screen", "Desktop",
+            Rect(0, 0, 240, 140), True, None, {},
+        ),
+        "renamed-a": SceneEntity(
+            "renamed-a", HierarchyNodeKind.CONTROL, "textbox", "Gamma",
+            Rect(20, 20, 90, 25), True, "a", {},
+        ),
+        "renamed-b": SceneEntity(
+            "renamed-b", HierarchyNodeKind.CONTROL, "textbox", "Delta",
+            Rect(20, 60, 90, 25), True, "b", {},
+        ),
+    }
+    drifted = SemanticSceneGraph(entities, (), "root")
+
+    assert not OpenAIGeneralPlanner._cached_plan_is_compatible(plan, drifted)

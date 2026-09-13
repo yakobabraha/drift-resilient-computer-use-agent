@@ -373,6 +373,47 @@ def test_structural_fast_path_skips_expensive_visual_sensor_when_dom_is_healthy(
     assert visual.calls == 0
 
 
+def test_runtime_sensor_schedule_can_escalate_and_reuse_same_observation() -> None:
+    bounds = Rect(10, 10, 80, 30)
+    structural = _StaticSensor(
+        "structure",
+        PerceptModality.STRUCTURAL,
+        (
+            _percept(
+                "s-save",
+                PerceptModality.STRUCTURAL,
+                bounds,
+                source="structure",
+                role="button",
+                text="Save",
+                source_id="save",
+            ),
+        ),
+    )
+    visual = _StaticSensor("visual", PerceptModality.VISUAL, ())
+    integrator = HybridAffordanceIntegrator((structural, visual), parallel=False)
+    observation = Observation(
+        np.full((80, 120, 3), 255, dtype=np.uint8),
+        (DOMNode("save", "button", "button", "Save", bounds),),
+        1.0,
+        0,
+        {"backend": "access-uia", "structural_fast_path": True},
+    )
+
+    integrator.integrate(observation)
+    assert structural.calls == visual.calls == 1
+
+    integrator.set_runtime_structural_fast_path(True)
+    integrator.integrate(observation)
+    assert structural.calls == 2
+    assert visual.calls == 1
+
+    integrator.set_runtime_structural_fast_path(False)
+    integrator.integrate(observation)
+    assert structural.calls == 3
+    assert visual.calls == 2
+
+
 def test_edge_detector_reads_rectangle_from_pixels() -> None:
     image = np.full((100, 160, 3), 255, dtype=np.uint8)
     image[25:27, 30:130] = 0

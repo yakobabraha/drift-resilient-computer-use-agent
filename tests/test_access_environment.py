@@ -165,3 +165,37 @@ def test_access_record_commit_saves_without_keyboard_navigation() -> None:
 
     assert environment._commit_active_record()
     assert commands == [97]
+
+
+def test_created_form_is_saved_before_non_prompting_close_and_rename() -> None:
+    calls: list[tuple[object, ...]] = []
+    commands = SimpleNamespace(
+        Save=lambda *args: calls.append(("save", *args)),
+        Close=lambda *args: calls.append(("close", *args)),
+        Rename=lambda *args: calls.append(("rename", *args)),
+    )
+
+    AccessDesktopEnvironment._persist_created_form(
+        SimpleNamespace(DoCmd=commands),
+        "Formular1",
+        "ResilientOrderEntry",
+    )
+
+    assert calls == [
+        ("save", 2, "Formular1"),
+        ("close", 2, "Formular1", 2),
+        ("rename", "ResilientOrderEntry", 2, "Formular1"),
+    ]
+
+
+def test_access_shutdown_discards_unsaved_design_objects_without_prompt() -> None:
+    quit_options: list[int] = []
+    environment = AccessDesktopEnvironment.__new__(AccessDesktopEnvironment)
+    environment._access = SimpleNamespace(Quit=quit_options.append)
+    environment._window = object()
+
+    environment._stop_application()
+
+    assert quit_options == [2]
+    assert environment._access is None
+    assert environment._window is None

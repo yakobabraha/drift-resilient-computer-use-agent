@@ -120,6 +120,14 @@ combined and are reproduced from the same seed and intensity:
   --drift extra-row,resize
 ```
 
+The general Access demo now defaults to a three-episode anchor
+experiment with one persistent controller cache: stable cold-cache learning,
+drift from episode 2, and reuse of the repaired cache in episode 3. Its reflex
+threshold defaults to `tau = 0.90`, and `fast_path` additionally requires the
+cached visual-anchor confidence itself to cross that threshold. The trace
+prints fused confidence and anchor confidence separately. Use
+`--episodes 1 --drift-from-episode 1` for the previous single-run diagnostic.
+
 Supported modes are `relocation`, `label`, `column-reorder`, `extra-row`, and
 `resize`; `all` enables all five. Relocation moves complete label/editor groups,
 column reordering permutes the order-line fields without changing their data

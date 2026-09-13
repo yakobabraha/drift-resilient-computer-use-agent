@@ -14,7 +14,7 @@ from .agent import (
     Environment,
     HierarchicalHybridAgent,
 )
-from .models import Action, EpisodeResult, Observation, StepTrace, Task, TaskStep
+from .models import Action, ActionType, EpisodeResult, Observation, StepTrace, Task, TaskStep
 from .planning import Goal, Plan, PlanStep, Planner
 from .world_model import StructuralWorldModel
 
@@ -36,6 +36,9 @@ class PlanExecutionTrace:
     semantic_grounding_evidence: str | None
     action: Action
     confidence: float
+    structural_confidence: float
+    visual_anchor_confidence: float
+    grounding_reason: str
     path: str
     preconditions_satisfied: bool
     command_delivered: bool
@@ -141,6 +144,28 @@ class ExecutionCoordinator:
         self.active_perception = active_perception or ActivePerceptionPolicy()
         self.replan_after_failures = replan_after_failures
         self.world_model: StructuralWorldModel | None = None
+        self._warm_sensor_environment_type: type[object] | None = None
+
+    @property
+    def _affordance_integrator(self):
+        return self.controller.structural_mediator.affordance_integrator
+
+    def _set_runtime_structural_fast_path(self, enabled: bool) -> None:
+        # A statically configured structural-only environment (the optimized
+        # Playwright batch) already owns its schedule; do not alter it here.
+        if getattr(
+            self._affordance_integrator,
+            "prefer_structural_fast_path",
+            False,
+        ):
+            enabled = False
+        setter = getattr(
+            self._affordance_integrator,
+            "set_runtime_structural_fast_path",
+            None,
+        )
+        if callable(setter):
+            setter(enabled)
 
     @staticmethod
     def _controller_step(
@@ -180,6 +205,31 @@ class ExecutionCoordinator:
         self.controller.world_model = world
         return world
 
+    @staticmethod
+    def _anchor_learning_observation(
+        current: Observation,
+        current_label: str | None,
+        pre_hover: tuple[Observation, str | None] | None,
+    ) -> Observation:
+        """Prefer the stable pre-hover rendering of an unchanged target.
+
+        Hover may transiently change a control border or styling. If the
+        resolved label is unchanged, the target already existed before the
+        epistemic action and that normal rendering is the reusable anchor.
+        A changed or newly revealed label keeps the current post-hover frame.
+        """
+
+        if pre_hover is None:
+            return current
+        observation, previous_label = pre_hover
+        if (
+            previous_label
+            and current_label
+            and previous_label.strip().casefold() == current_label.strip().casefold()
+        ):
+            return observation
+        return current
+
     def run(
         self,
         environment: Environment,
@@ -195,6 +245,11 @@ class ExecutionCoordinator:
         success checks still use the legacy static Task API.  Planning and
         progress are always governed by the Goal and Semantic Scene Graph.
         """
+        # A successful prior run on the same adapter has populated verified
+        # anchors. Start cheaply; any confidence drop reactivates all sensors.
+        self._set_runtime_structural_fast_path(
+            self._warm_sensor_environment_type is type(environment)
+        )
         reset_task = bootstrap_task or Task(goal.name, ())
         observation = environment.reset(reset_task, seed)
         world = self._analyze(observation)
@@ -209,6 +264,7 @@ class ExecutionCoordinator:
         recovery_step_key: str | None = None
         active_attempts: dict[str, int] = {}
         failed_attempts: dict[str, int] = {}
+        pre_hover_observations: dict[str, tuple[Observation, str | None]] = {}
 
         while plan.steps and len(traces) < self.controller.config.max_steps:
             step = plan.steps[0]
@@ -252,6 +308,28 @@ class ExecutionCoordinator:
                 semantic_perception_confidence=semantic_perception_confidence,
                 semantic_role=resolved[0].role if resolved else "control",
             )
+            visual_required_but_untrusted = (
+                self.controller.config.require_visual_anchor_for_fast_path
+                and grounding.visual_confidence
+                < self.controller.config.confidence_threshold
+            )
+            runtime_fast = bool(
+                getattr(
+                    self._affordance_integrator,
+                    "runtime_structural_fast_path",
+                    False,
+                )
+            )
+            if runtime_fast and (
+                grounding.bounds is None
+                or grounding.confidence < self.controller.config.confidence_threshold
+                or visual_required_but_untrusted
+            ):
+                # Drift exception: stop before acting and rebuild this exact
+                # observation with visual, OCR, and structural sensors.
+                self._set_runtime_structural_fast_path(False)
+                world = self._analyze(observation)
+                continue
             blocked = any(
                 graph.blockers_of(entity.entity_id) for entity in resolved
             )
@@ -264,8 +342,17 @@ class ExecutionCoordinator:
                     observed_target=observed_target,
                     attempt=active_attempts.get(step_key, 0),
                     blocked=blocked,
+                    trusted_visual_anchor=(
+                        grounding.visual_confidence
+                        >= self.controller.config.confidence_threshold
+                    ),
                 )
             if active_decision is not None:
+                if active_decision.action.kind == ActionType.HOVER:
+                    pre_hover_observations.setdefault(
+                        step_key,
+                        (observation, observed_target),
+                    )
                 active_attempts[step_key] = active_decision.attempt
                 decision = ActionDecision(
                     action=active_decision.action,
@@ -273,6 +360,9 @@ class ExecutionCoordinator:
                     path=ControlState.ACTIVE_PERCEPTION.value,
                     latency_ms=self.controller.config.active_perception_latency_ms,
                     bounds=grounding.bounds,
+                    structural_confidence=grounding.structural_confidence,
+                    visual_anchor_confidence=grounding.visual_confidence,
+                    grounding_reason=grounding.reason,
                     epistemic=True,
                     active_perception_reason=active_decision.reason,
                     active_perception_attempt=active_decision.attempt,
@@ -333,9 +423,14 @@ class ExecutionCoordinator:
             if accepted:
                 # Supervisor evidence takes precedence and works even when the
                 # planner query could not resolve the target before acting.
+                anchor_observation = self._anchor_learning_observation(
+                    observation,
+                    observed_target,
+                    pre_hover_observations.pop(step_key, None),
+                )
                 learned = self.controller.learn_verified_action(
                     controller_step.stable_target,
-                    observation,
+                    anchor_observation,
                     decision.action,
                     resolved[0].bounds if resolved else decision.bounds,
                     source=decision.path,
@@ -377,6 +472,9 @@ class ExecutionCoordinator:
                 ),
                 action=decision.action,
                 confidence=decision.confidence,
+                structural_confidence=decision.structural_confidence,
+                visual_anchor_confidence=decision.visual_anchor_confidence,
+                grounding_reason=decision.grounding_reason,
                 path=decision.path,
                 preconditions_satisfied=preconditions_satisfied,
                 command_delivered=evidence.command_delivered,
@@ -443,12 +541,21 @@ class ExecutionCoordinator:
                     recovery_step_key = None
                     failed_attempts.clear()
                     active_attempts.clear()
+                    pre_hover_observations.clear()
                     if observer is not None:
                         observer.plan_created(plans_created, plan)
 
+        success = plan.goal_satisfied(world.scene_graph)
+        if success:
+            self._warm_sensor_environment_type = type(environment)
+        elif self._warm_sensor_environment_type is type(environment):
+            self._warm_sensor_environment_type = None
+        finish_episode = getattr(self.planner, "finish_episode", None)
+        if callable(finish_episode):
+            finish_episode(goal, success)
         return PlanExecutionResult(
             goal=goal,
-            success=plan.goal_satisfied(world.scene_graph),
+            success=success,
             plans_created=plans_created,
             final_plan=plan,
             traces=tuple(traces),

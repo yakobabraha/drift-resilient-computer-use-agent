@@ -119,8 +119,8 @@ def test_mdb_conversion_uses_a_disposable_source_copy(
             # Simulate Access touching the file it opened.
             Path(source).write_bytes(b"modified by Access")
 
-        def Quit(self) -> None:
-            pass
+        def Quit(self, option: int | None = None) -> None:
+            assert option == 2
 
     client = ModuleType("win32com.client")
     client.DispatchEx = lambda _name: FakeAccess()

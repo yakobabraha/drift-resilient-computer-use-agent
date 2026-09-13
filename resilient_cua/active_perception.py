@@ -58,6 +58,7 @@ class ActivePerceptionPolicy:
         observed_target: str | None,
         attempt: int,
         blocked: bool,
+        trusted_visual_anchor: bool = False,
     ) -> ActivePerceptionDecision | None:
         if attempt >= self.config.max_attempts_per_step or blocked:
             return None
@@ -103,7 +104,7 @@ class ActivePerceptionPolicy:
         needs_hover = (
             grounding.uncertain
             or bool(grounding.conflicts)
-            or semantic_mismatch
+            or (semantic_mismatch and not trusted_visual_anchor)
         )
         # Hover once, then escalate if the re-observation did not resolve the
         # ambiguity. The larger attempt budget remains useful for scrolling or

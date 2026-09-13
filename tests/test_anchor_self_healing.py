@@ -13,6 +13,7 @@ from resilient_cua.models import (
     Observation,
     Rect,
     Task,
+    TaskStep,
 )
 from resilient_cua.perception import AnchorCache
 from resilient_cua.planning import (
@@ -169,7 +170,11 @@ class RepairingSupervisor:
 
 def _coordinator(supervisor: RepairingSupervisor):
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=0.9, template_search_radius=42),
+        AgentConfig(
+            confidence_threshold=0.9,
+            require_visual_anchor_for_fast_path=True,
+            template_search_radius=42,
+        ),
         reasoner=supervisor,
     )
     return ExecutionCoordinator(SavePlanner(), controller)
@@ -217,6 +222,7 @@ def test_verified_vlm_bounds_heal_unresolved_target_for_next_episode() -> None:
 
     assert first.success and second.success
     assert first.traces[0].path == "deliberate"
+    assert first.traces[0].visual_anchor_confidence == 0.0
     assert first.traces[0].anchor_updated
     assert first.traces[0].anchor_version == 1
     assert learned is not None
@@ -224,8 +230,76 @@ def test_verified_vlm_bounds_heal_unresolved_target_for_next_episode() -> None:
     assert learned.source == "test-vlm-supervisor"
     assert learned.confidence == 0.97
     assert second.traces[0].path == "fast_path"
+    assert second.traces[0].visual_anchor_confidence >= 0.9
     assert second.traces[0].confidence >= 0.9
     assert supervisor.calls == 1
+
+
+def test_anchor_required_reflex_rejects_structural_only_grounding() -> None:
+    supervisor = RepairingSupervisor()
+    agent = HierarchicalHybridAgent(
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=True,
+        ),
+        reasoner=supervisor,
+    )
+    observation = Observation(
+        np.full((120, 210, 3), 245, dtype=np.uint8),
+        (
+            DOMNode(
+                "save-button",
+                "button",
+                "button",
+                "Save",
+                SAVE_BOUNDS,
+            ),
+        ),
+        0.0,
+        0,
+    )
+
+    decision = agent.decide_action(
+        observation,
+        TaskStep("Save", ActionType.CLICK),
+    )
+
+    # Structural evidence would have crossed the old 0.25 Access threshold,
+    # but the paper-faithful mode cannot call it a reflex without an anchor.
+    assert decision.confidence >= 0.25
+    assert decision.visual_anchor_confidence == 0.0
+    assert decision.path == "deliberate"
+    assert supervisor.calls == 1
+
+
+def test_verified_supervisor_repair_replaces_stale_template() -> None:
+    cache = AnchorCache(AgentConfig(template_padding=0))
+    old_screen = np.full((120, 210, 3), 245, dtype=np.uint8)
+    new_screen = np.full((120, 210, 3), 245, dtype=np.uint8)
+    _paint_target(old_screen, OLD_BOUNDS)
+    _paint_target(new_screen, SAVE_BOUNDS)
+    original = cache.learn("Save", old_screen, OLD_BOUNDS)
+
+    repaired = cache.learn(
+        "Save",
+        new_screen,
+        SAVE_BOUNDS,
+        confidence=0.97,
+        source="vlm-supervisor",
+        replace=True,
+    )
+
+    assert original is not None and repaired is not None
+    assert repaired.version == 2
+    assert repaired.observations == 2
+    assert np.array_equal(
+        repaired.template,
+        new_screen[
+            SAVE_BOUNDS.y : SAVE_BOUNDS.y + SAVE_BOUNDS.height,
+            SAVE_BOUNDS.x : SAVE_BOUNDS.x + SAVE_BOUNDS.width,
+        ],
+    )
+    assert cache.locate("Save", new_screen).confidence > 0.99
 
 
 def test_false_cached_reflex_is_invalidated_then_repaired() -> None:
@@ -246,6 +320,8 @@ def test_false_cached_reflex_is_invalidated_then_repaired() -> None:
         SAVE_GOAL,
     )
     repaired = coordinator.controller.perception.anchors.get("Save")
+    supervisor_calls_after_repair = supervisor.calls
+    reused = coordinator.run(PixelOnlySaveEnvironment(), SAVE_GOAL)
 
     assert result.success
     assert result.traces[0].path == "fast_path"
@@ -259,6 +335,10 @@ def test_false_cached_reflex_is_invalidated_then_repaired() -> None:
     assert repaired.last_bounds == SAVE_BOUNDS
     assert repaired.version == 2
     assert repaired.source == "test-vlm-supervisor"
+    assert reused.success
+    assert reused.traces[0].path == "fast_path"
+    assert reused.traces[0].visual_anchor_confidence >= 0.9
+    assert supervisor.calls == supervisor_calls_after_repair
 
 
 def test_action_monitor_reobserves_until_delayed_visual_and_semantic_effect() -> None:

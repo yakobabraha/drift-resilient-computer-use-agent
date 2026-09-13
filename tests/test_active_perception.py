@@ -88,6 +88,30 @@ def test_policy_hovers_to_verify_ambiguous_semantics_once() -> None:
     ) is None
 
 
+def test_trusted_visual_anchor_skips_label_mismatch_hover() -> None:
+    policy = ActivePerceptionPolicy()
+    grounding = FusedTarget(
+        "invoice.vendor",
+        TARGET,
+        0.96,
+        0.45,
+        0.96,
+        "visual-structural-fusion",
+    )
+
+    decision = policy.propose(
+        _observation(),
+        TaskStep("Enter the supplier organisation", ActionType.TYPE, "ACME"),
+        grounding,
+        observed_target="Vendor",
+        attempt=0,
+        blocked=False,
+        trusted_visual_anchor=True,
+    )
+
+    assert decision is None
+
+
 def test_policy_waits_for_loading_and_scrolls_for_offscreen_target() -> None:
     policy = ActivePerceptionPolicy()
     step = TaskStep("Save", ActionType.CLICK)
@@ -249,3 +273,29 @@ def test_coordinator_reobserves_after_hover_then_executes_same_plan_step() -> No
     assert execution.accepted
     assert execution.anchor_updated
     assert supervisor.calls == 0
+
+
+def test_anchor_learning_uses_pre_hover_rendering_for_same_target() -> None:
+    before = _observation(rendering="normal")
+    hovered = _observation(rendering="hovered")
+
+    selected = ExecutionCoordinator._anchor_learning_observation(
+        hovered,
+        "Staff ID",
+        (before, "Staff ID"),
+    )
+
+    assert selected is before
+
+
+def test_anchor_learning_keeps_post_hover_rendering_for_revealed_target() -> None:
+    before = _observation(rendering="hidden")
+    revealed = _observation(rendering="revealed")
+
+    selected = ExecutionCoordinator._anchor_learning_observation(
+        revealed,
+        "Save",
+        (before, "Ambiguous action"),
+    )
+
+    assert selected is revealed

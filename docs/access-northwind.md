@@ -91,6 +91,23 @@ The same controlled form can be perturbed without changing the agent:
   --drift-intensity 2
 ```
 
+This command is a three-episode Adaptive Visual Anchoring experiment by
+default. One controller and anchor cache are retained while the disposable
+Access application is reset for each order:
+
+1. Episode 1 is stable and starts with a cold cache. Every task action must use
+   the supervisor, and only verified actions create version-1 anchors.
+2. Episode 2 applies the configured drift. A cached match below `tau = 0.90`
+   cannot enter the reflex path; the supervisor repairs the grounding and the
+   accepted action writes the next anchor version.
+3. Episode 3 repeats the drifted layout. The repaired anchors should now enter
+   the fast path without new vision-recovery calls.
+
+The trace prints fused confidence, visual-anchor confidence, and grounding
+path separately. A `fast_path` line is valid in this experiment only when
+`anchor-confidence >= 0.900`. Use `--episodes 1 --drift-from-episode 1` for a
+single directly drifted diagnostic run.
+
 The supported modes are:
 
 - `relocation`: shifts complete label/editor groups to new coordinates;

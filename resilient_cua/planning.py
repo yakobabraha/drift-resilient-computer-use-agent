@@ -93,8 +93,17 @@ class EntityQuery:
 
     @property
     def anchor_key(self) -> str:
-        context = "/".join(item.stable_key for item in self.contexts)
-        return "/".join(item for item in (context, self.semantic_name) if item)
+        """Return the planner's canonical identity for visual memory.
+
+        Contexts constrain where the current target is grounded, but they are
+        model-proposed descriptions and can legitimately vary between plans.
+        Including them in the cache key caused one semantic control to acquire
+        multiple unrelated anchors after label/layout drift. The semantic name
+        is the explicit stable ID in the planner contract and therefore owns
+        the anchor across all contextual descriptions.
+        """
+
+        return self.semantic_name
 
     def resolve(self, graph: SemanticSceneGraph) -> tuple[SceneEntity, ...]:
         return tuple(match.entity for match in self.resolve_matches(graph))

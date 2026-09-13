@@ -50,6 +50,9 @@ class ActionDecision:
     path: str
     latency_ms: float
     bounds: Rect | None
+    structural_confidence: float
+    visual_anchor_confidence: float
+    grounding_reason: str
     epistemic: bool = False
     active_perception_reason: str | None = None
     active_perception_attempt: int | None = None
@@ -168,10 +171,15 @@ class HierarchicalHybridAgent:
             observed_target=observed_target,
         )
         reflex_blocked = self._blocked_by_world_model(fused.bounds)
+        visual_anchor_eligible = (
+            not self.config.require_visual_anchor_for_fast_path
+            or fused.visual_confidence >= self.config.confidence_threshold
+        )
         if (
             not force_deliberate
             and fused.bounds is not None
             and fused.confidence >= self.config.confidence_threshold
+            and visual_anchor_eligible
             and not reflex_blocked
         ):
             action = Action(
@@ -188,6 +196,9 @@ class HierarchicalHybridAgent:
                 ControlState.FAST_PATH.value,
                 self.config.fast_path_latency_ms,
                 fused.bounds,
+                fused.structural_confidence,
+                fused.visual_confidence,
+                fused.reason,
             )
 
         action, latency = self._deliberate(observation, step)
@@ -198,6 +209,9 @@ class HierarchicalHybridAgent:
             path.value,
             latency,
             fused.bounds,
+            fused.structural_confidence,
+            fused.visual_confidence,
+            fused.reason,
         )
 
     def learn_verified_action(
@@ -228,6 +242,9 @@ class HierarchicalHybridAgent:
             bounds,
             confidence=confidence,
             source=source,
+            # A verified VLM grounding is authoritative self-healing. It must
+            # replace a stale visual template rather than be diluted by it.
+            replace=repair is not None,
         )
 
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:

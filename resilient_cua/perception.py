@@ -136,6 +136,7 @@ class AnchorCache:
         *,
         confidence: float = 1.0,
         source: str = "verified-action",
+        replace: bool = False,
     ) -> Anchor | None:
         crop = self._crop(screenshot, bounds, self.config.template_padding)
         if crop.size == 0 or float(crop.std()) < self.config.min_template_variance:
@@ -154,6 +155,18 @@ class AnchorCache:
                 updated_at=time.time(),
             )
             self._anchors[semantic_id] = anchor
+        elif replace:
+            # A semantically verified supervisor repair is a regime change,
+            # not another noisy sample of the old layout. Retaining 80% of a
+            # stale template prevented the repaired anchor from qualifying on
+            # the next unchanged episode.
+            anchor.template = crop.copy()
+            anchor.last_bounds = bounds
+            anchor.observations += 1
+            anchor.version = version
+            anchor.confidence = confidence
+            anchor.source = source
+            anchor.updated_at = time.time()
         else:
             anchor.template = (0.8 * anchor.template + 0.2 * crop).astype(np.uint8)
             anchor.last_bounds = bounds
@@ -487,6 +500,7 @@ class HybridPerception:
         *,
         confidence: float = 1.0,
         source: str = "verified-action",
+        replace: bool = False,
     ) -> Anchor | None:
         return self.anchors.learn(
             target,
@@ -494,4 +508,5 @@ class HybridPerception:
             bounds,
             confidence=confidence,
             source=source,
+            replace=replace,
         )

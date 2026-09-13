@@ -530,8 +530,31 @@ class HybridAffordanceIntegrator:
         self.conflict_penalty = conflict_penalty
         self.parallel = parallel
         self.prefer_structural_fast_path = prefer_structural_fast_path
+        # Runtime scheduling is independent of the static ablation/default.
+        # A coordinator may enable it after a successful cache-learning run
+        # and disable it again when a visual anchor reports drift.
+        self.runtime_structural_fast_path = False
         self._cached_observation: Observation | None = None
         self._cached_result: AffordanceIntegrationResult | None = None
+
+    @property
+    def structural_fast_path_active(self) -> bool:
+        return bool(
+            self.prefer_structural_fast_path
+            or self.runtime_structural_fast_path
+        )
+
+    def set_runtime_structural_fast_path(self, enabled: bool) -> None:
+        """Switch local sensor cost without changing the configured baseline."""
+        enabled = bool(enabled)
+        if enabled == self.runtime_structural_fast_path:
+            return
+        self.runtime_structural_fast_path = enabled
+        # The same immutable observation may need to be re-analysed with the
+        # full sensor ensemble after a cache miss. Do not return a result made
+        # under the previous schedule.
+        self._cached_observation = None
+        self._cached_result = None
 
     def _sense(
         self,
@@ -539,7 +562,7 @@ class HybridAffordanceIntegrator:
     ) -> tuple[tuple[Percept, ...], tuple[SensorFailure, ...]]:
         sensors = self.sensors
         if (
-            self.prefer_structural_fast_path
+            self.structural_fast_path_active
             and (
                 observation.metadata.get("backend") == "playwright"
                 or observation.metadata.get("structural_fast_path") is True

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+import gc
 from pathlib import Path
 import shutil
 import tempfile
@@ -333,7 +334,11 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
                         12,
                     )
             finally:
-                access.Quit()
+                # Do not let a partially converted database object trigger an
+                # interactive save prompt during fixture preparation.
+                access.Quit(2)
+                del access
+                gc.collect()
         else:
             super()._prepare_working_copy()
         self.baseline_max_order_id = self._scalar(
@@ -437,12 +442,14 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
                     "TabStop": False,
                 },
             )
-        access.DoCmd.Close(2, reference_name, 1)
-        access.DoCmd.Rename(self.REFERENCE_FORM, 2, reference_name)
+        self._persist_created_form(
+            access,
+            reference_name,
+            self.REFERENCE_FORM,
+        )
 
     def _prepare_order_forms(self, access: Any) -> None:
         ac_form = 2
-        ac_save_yes = 1
         self._delete_form(access, self.MAIN_FORM)
         self._delete_form(access, self.DETAIL_FORM)
         self._delete_form(access, self.REFERENCE_FORM)
@@ -471,8 +478,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
                 top=item.top,
                 width=item.width,
             )
-        access.DoCmd.Close(ac_form, detail_name, ac_save_yes)
-        access.DoCmd.Rename(self.DETAIL_FORM, ac_form, detail_name)
+        self._persist_created_form(access, detail_name, self.DETAIL_FORM)
 
         if self.drift.has(AccessDriftType.EXTRA_ROW):
             self._prepare_reference_form(access, detail_layout)
@@ -520,8 +526,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
             ("LinkChildFields", "OrderID"),
         ):
             self._set_control_property(subform, name, value)
-        access.DoCmd.Close(ac_form, main_name, ac_save_yes)
-        access.DoCmd.Rename(self.MAIN_FORM, ac_form, main_name)
+        self._persist_created_form(access, main_name, self.MAIN_FORM)
         access.DoCmd.OpenForm(self.MAIN_FORM)
         access.Forms(self.MAIN_FORM).Controls("txtCustomerID").SetFocus()
 

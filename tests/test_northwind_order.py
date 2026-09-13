@@ -164,8 +164,8 @@ def test_order_planner_creates_complete_six_step_plan() -> None:
     ]
     assert all(step.action == ActionType.TYPE for step in plan.steps)
     assert all(step.target.observed_name is None for step in plan.steps)
-    assert plan.steps[0].target.anchor_key.startswith("northwind.order-entry/")
-    assert "northwind.current-order-line[0]" in plan.steps[3].target.anchor_key
+    assert plan.steps[0].target.anchor_key == "northwind.order.customer"
+    assert plan.steps[3].target.anchor_key == "northwind.order.product"
     assert [step.value for step in plan.steps] == ["ALFKI", "1", "1", "1", "18", "5"]
     assert len(plan.steps[-1].postconditions) == 6
 
