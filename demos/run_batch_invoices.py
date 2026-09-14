@@ -208,6 +208,15 @@ def main() -> int:
             f"{entry.item.position}. {entry.item.invoice_number}: {status} "
             f"({entry.wall_clock_ms:.0f} ms){detail}"
         )
+        if entry.execution and entry.execution.loop_metrics:
+            loops = entry.execution.loop_metrics
+            print(
+                "   loops: "
+                f"reflex={loops.reflex_cycles}, "
+                f"structural={loops.structural_updates}, "
+                f"supervisor={loops.supervisor_jobs}, "
+                f"parallel-perception={'yes' if loops.parallel_perception else 'no'}"
+            )
     print(f"Succeeded: {result.succeeded}/{result.total}")
     print(f"Failed: {result.failed}/{result.total}")
     print(f"Total wall-clock time: {result.wall_clock_ms:.0f} ms")

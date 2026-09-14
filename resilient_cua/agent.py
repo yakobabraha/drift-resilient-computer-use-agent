@@ -170,18 +170,7 @@ class HierarchicalHybridAgent:
             step.stable_target,
             observed_target=observed_target,
         )
-        reflex_blocked = self._blocked_by_world_model(fused.bounds)
-        visual_anchor_eligible = (
-            not self.config.require_visual_anchor_for_fast_path
-            or fused.visual_confidence >= self.config.confidence_threshold
-        )
-        if (
-            not force_deliberate
-            and fused.bounds is not None
-            and fused.confidence >= self.config.confidence_threshold
-            and visual_anchor_eligible
-            and not reflex_blocked
-        ):
+        if self.can_use_reflex(fused, force_deliberate=force_deliberate):
             action = Action(
                 step.action,
                 step.stable_target,
@@ -212,6 +201,32 @@ class HierarchicalHybridAgent:
             fused.structural_confidence,
             fused.visual_confidence,
             fused.reason,
+        )
+
+    def can_use_reflex(
+        self,
+        fused: FusedTarget,
+        *,
+        force_deliberate: bool = False,
+    ) -> bool:
+        """Return the exact safety predicate for deterministic S1 execution.
+
+        The coordinator uses this boundary to decide whether work stays on the
+        thread-affine reflex loop or is submitted to the asynchronous System-2
+        supervisor. ``decide_action`` uses the same predicate, preventing the
+        scheduler and controller from disagreeing about the selected path.
+        """
+        reflex_blocked = self._blocked_by_world_model(fused.bounds)
+        visual_anchor_eligible = (
+            not self.config.require_visual_anchor_for_fast_path
+            or fused.visual_confidence >= self.config.confidence_threshold
+        )
+        return bool(
+            not force_deliberate
+            and fused.bounds is not None
+            and fused.confidence >= self.config.confidence_threshold
+            and visual_anchor_eligible
+            and not reflex_blocked
         )
 
     def learn_verified_action(

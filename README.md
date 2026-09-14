@@ -546,7 +546,8 @@ executes a whole plan open loop. For each attempt it:
 4. executes one action and observes the UI again;
 5. rebuilds the hierarchy and Semantic Scene Graph;
 6. accepts progress only when the declared postconditions are observable; and
-7. creates a fresh plan from the new state.
+7. advances the stored plan locally, replanning only after a declared
+   exception or when final goal evidence is missing.
 
 The execution trace records both low-level action success and semantic
 postcondition success. Therefore, a click API returning success cannot silently
@@ -557,3 +558,34 @@ Stable and observed identities also remain separate during execution. Under
 label drift the planner target can remain `Vendor`, the graph can resolve
 `Supplier organisation`, and the learned visual anchor is still stored under
 the stable `Vendor` identity.
+
+### Three asynchronous loops
+
+The coordinator implements the reference architecture as three explicitly
+scheduled loops:
+
+- **Reflex loop (S1):** remains on the UI adapter's owner thread for
+  deterministic, thread-safe grounding and action delivery. It uses cached
+  anchors whenever the safety predicate passes.
+- **Structural loop:** consumes immutable, versioned observations on a
+  dedicated worker. Hybrid affordance integration runs the configured local
+  sensors concurrently, then Visual Hierarchy Synthesis and Semantic Scene
+  Graph construction publish one atomic world-model snapshot. The current
+  temporal component is the versioned observation history; a richer explicit
+  STG is a separate remaining research step.
+- **Supervisor loop (S2):** serializes planning, outcome learning, exception
+  replanning, and VLM anchor repair on a separate worker. Routine reflexes do
+  not enter this queue.
+
+The loops are asynchronous but not open-loop. Each observation receives a
+monotonic structural revision, and the reflex loop joins at an explicit safety
+barrier before accepting an action or updating an anchor. The barrier rejects a
+world model whose step or timestamp does not match the exact observation being
+verified. Initial episode bookkeeping overlaps cold perception, and planner
+outcome updates can overlap the next reflex iteration; causal dependencies such
+as planning from a scene graph and semantic postcondition verification still
+wait deliberately.
+
+`PlanExecutionResult.loop_metrics` exposes reflex cycles, structural updates,
+supervisor jobs, worker identities, sensor names, and whether parallel
+perception was active. Both main demos print a compact version of these values.

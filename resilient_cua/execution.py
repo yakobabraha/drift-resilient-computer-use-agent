@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from .active_perception import ActivePerceptionPolicy
@@ -15,6 +15,7 @@ from .agent import (
     HierarchicalHybridAgent,
 )
 from .models import Action, ActionType, EpisodeResult, Observation, StepTrace, Task, TaskStep
+from .loop_runtime import AsyncLoopRuntime, LoopMetrics
 from .planning import Goal, Plan, PlanStep, Planner
 from .world_model import StructuralWorldModel
 
@@ -79,6 +80,7 @@ class PlanExecutionResult:
     plans_created: int
     final_plan: Plan
     traces: tuple[PlanExecutionTrace, ...]
+    loop_metrics: LoopMetrics | None = None
 
     @property
     def latency_ms(self) -> float:
@@ -199,11 +201,18 @@ class ExecutionCoordinator:
             )
         )
 
-    def _analyze(self, observation: Observation) -> StructuralWorldModel:
-        world = self.controller.structural_mediator.analyze(observation)
+    def _publish_world(self, world: StructuralWorldModel) -> StructuralWorldModel:
         self.world_model = world
         self.controller.world_model = world
         return world
+
+    def _analyze(
+        self,
+        observation: Observation,
+        loops: AsyncLoopRuntime,
+    ) -> StructuralWorldModel:
+        snapshot = loops.structural.analyze(observation)
+        return self._publish_world(snapshot.world_model)
 
     @staticmethod
     def _anchor_learning_observation(
@@ -239,6 +248,31 @@ class ExecutionCoordinator:
         bootstrap_task: Task | None = None,
         observer: ExecutionObserver | None = None,
     ) -> PlanExecutionResult:
+        """Run the reflex, structural, and supervisor loops with safe barriers."""
+        with AsyncLoopRuntime(self.controller.structural_mediator) as loops:
+            result = self._run_with_runtime(
+                environment,
+                goal,
+                loops,
+                seed=seed,
+                bootstrap_task=bootstrap_task,
+                observer=observer,
+            )
+            # ``observe_outcome`` is intentionally fire-and-continue during
+            # normal execution. Join it before publishing final metrics.
+            loops.supervisor.flush()
+            return replace(result, loop_metrics=loops.metrics())
+
+    def _run_with_runtime(
+        self,
+        environment: Environment,
+        goal: Goal,
+        loops: AsyncLoopRuntime,
+        *,
+        seed: int = 0,
+        bootstrap_task: Task | None = None,
+        observer: ExecutionObserver | None = None,
+    ) -> PlanExecutionResult:
         """Pursue ``goal`` until its graph conditions hold or budget expires.
 
         ``bootstrap_task`` is only an adapter for environments whose reset or
@@ -252,11 +286,30 @@ class ExecutionCoordinator:
         )
         reset_task = bootstrap_task or Task(goal.name, ())
         observation = environment.reset(reset_task, seed)
-        world = self._analyze(observation)
         start_episode = getattr(self.planner, "start_episode", None)
+        structural_future = loops.structural.submit(observation)
+        start_future = None
         if callable(start_episode):
-            start_episode(goal)
-        plan = self.planner.create_plan(goal, world.scene_graph)
+            # Episode bookkeeping is independent of perception and can run at
+            # the same time as the initial structural world-model update.
+            start_future = loops.supervisor.submit(
+                "start-episode",
+                start_episode,
+                goal,
+            )
+        structural_snapshot = loops.structural.resolve(
+            structural_future,
+            observation,
+        )
+        world = self._publish_world(structural_snapshot.world_model)
+        if start_future is not None:
+            start_future.result()
+        plan = loops.supervisor.call(
+            "create-plan",
+            self.planner.create_plan,
+            goal,
+            world.scene_graph,
+        )
         plans_created = 1
         if observer is not None:
             observer.plan_created(plans_created, plan)
@@ -328,7 +381,7 @@ class ExecutionCoordinator:
                 # Drift exception: stop before acting and rebuild this exact
                 # observation with visual, OCR, and structural sensors.
                 self._set_runtime_structural_fast_path(False)
-                world = self._analyze(observation)
+                world = self._analyze(observation, loops)
                 continue
             blocked = any(
                 graph.blockers_of(entity.entity_id) for entity in resolved
@@ -368,16 +421,32 @@ class ExecutionCoordinator:
                     active_perception_attempt=active_decision.attempt,
                 )
             else:
-                decision = self.controller.decide_action(
-                    observation,
-                    controller_step,
-                    observed_target=observed_target,
-                    force_deliberate=not preconditions_satisfied or recovering,
-                    recovery=recovering,
-                    grounding=grounding,
-                )
+                decide_kwargs = {
+                    "observed_target": observed_target,
+                    "force_deliberate": not preconditions_satisfied or recovering,
+                    "recovery": recovering,
+                    "grounding": grounding,
+                }
+                if self.controller.can_use_reflex(
+                    grounding,
+                    force_deliberate=decide_kwargs["force_deliberate"],
+                ):
+                    decision = loops.reflex.decide(
+                        self.controller.decide_action,
+                        observation,
+                        controller_step,
+                        **decide_kwargs,
+                    )
+                else:
+                    decision = loops.supervisor.call(
+                        "vlm-repair-action",
+                        self.controller.decide_action,
+                        observation,
+                        controller_step,
+                        **decide_kwargs,
+                    )
 
-            command_delivered = environment.execute(decision.action)
+            command_delivered = loops.reflex.execute(environment, decision.action)
             monitor_started = time.perf_counter()
             evidence: ActionEvidence | None = None
             next_observation = observation
@@ -396,7 +465,7 @@ class ExecutionCoordinator:
                 if sample_index > 0 and self.action_monitor.config.poll_interval_ms:
                     time.sleep(self.action_monitor.config.poll_interval_ms / 1000.0)
                 next_observation = environment.observe()
-                next_world = self._analyze(next_observation)
+                next_world = self._analyze(next_observation, loops)
                 semantic_effect_observed = step.postconditions_satisfied(
                     next_world.scene_graph
                 )
@@ -428,13 +497,32 @@ class ExecutionCoordinator:
                     observed_target,
                     pre_hover_observations.pop(step_key, None),
                 )
-                learned = self.controller.learn_verified_action(
+                learn_args = (
                     controller_step.stable_target,
                     anchor_observation,
                     decision.action,
                     resolved[0].bounds if resolved else decision.bounds,
-                    source=decision.path,
                 )
+                if decision.path in {
+                    ControlState.DELIBERATE.value,
+                    ControlState.RECOVER.value,
+                }:
+                    # A VLM repair crosses the S2 -> S1 connector only after
+                    # ActionMonitor has verified its semantic effect. Awaiting
+                    # this small commit prevents the next reflex from reading
+                    # a partially updated cache.
+                    learned = loops.supervisor.call(
+                        "commit-verified-anchor-repair",
+                        self.controller.learn_verified_action,
+                        *learn_args,
+                        source=decision.path,
+                    )
+                else:
+                    learned = loops.reflex.decide(
+                        self.controller.learn_verified_action,
+                        *learn_args,
+                        source=decision.path,
+                    )
                 if learned is not None:
                     anchor_updated = True
                     anchor_version = learned.version
@@ -502,7 +590,14 @@ class ExecutionCoordinator:
                 observer.attempt_completed(trace)
             observe_outcome = getattr(self.planner, "observe_outcome", None)
             if callable(observe_outcome):
-                observe_outcome(trace)
+                # Planner bookkeeping is serialized on S2 but does not stall
+                # the next cheap reflex iteration. A later replan is queued
+                # behind it, preserving causal order.
+                loops.supervisor.submit(
+                    "observe-outcome",
+                    observe_outcome,
+                    trace,
+                )
 
             observation = next_observation
             world = next_world
@@ -511,14 +606,21 @@ class ExecutionCoordinator:
                 if plan.complete and not plan.goal_satisfied(world.scene_graph):
                     replan = getattr(self.planner, "replan", None)
                     if callable(replan):
-                        plan = replan(
+                        plan = loops.supervisor.call(
+                            "replan-final-goal",
+                            replan,
                             goal,
                             world.scene_graph,
                             plan,
                             "final-goal-evidence-missing",
                         )
                     else:
-                        plan = self.planner.create_plan(goal, world.scene_graph)
+                        plan = loops.supervisor.call(
+                            "create-plan-final-goal",
+                            self.planner.create_plan,
+                            goal,
+                            world.scene_graph,
+                        )
                     plans_created += 1
                     if observer is not None:
                         observer.plan_created(plans_created, plan)
@@ -534,9 +636,21 @@ class ExecutionCoordinator:
                     reason = evidence.failure_category or "repeated-execution-failure"
                     replan = getattr(self.planner, "replan", None)
                     if callable(replan):
-                        plan = replan(goal, world.scene_graph, plan, reason)
+                        plan = loops.supervisor.call(
+                            "replan-execution-failure",
+                            replan,
+                            goal,
+                            world.scene_graph,
+                            plan,
+                            reason,
+                        )
                     else:
-                        plan = self.planner.create_plan(goal, world.scene_graph)
+                        plan = loops.supervisor.call(
+                            "create-plan-execution-failure",
+                            self.planner.create_plan,
+                            goal,
+                            world.scene_graph,
+                        )
                     plans_created += 1
                     recovery_step_key = None
                     failed_attempts.clear()
@@ -552,7 +666,12 @@ class ExecutionCoordinator:
             self._warm_sensor_environment_type = None
         finish_episode = getattr(self.planner, "finish_episode", None)
         if callable(finish_episode):
-            finish_episode(goal, success)
+            loops.supervisor.call(
+                "finish-episode",
+                finish_episode,
+                goal,
+                success,
+            )
         return PlanExecutionResult(
             goal=goal,
             success=success,

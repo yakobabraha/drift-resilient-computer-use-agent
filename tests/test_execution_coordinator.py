@@ -117,6 +117,21 @@ def test_coordinator_executes_and_verifies_each_planned_step() -> None:
     assert all(trace.accepted for trace in result.traces)
     assert all(trace.path == "fast_path" for trace in result.traces)
     assert all(trace.plan_revision == 1 for trace in result.traces)
+    assert result.loop_metrics is not None
+    assert result.loop_metrics.reflex_cycles == len(result.traces)
+    assert result.loop_metrics.structural_updates >= len(result.traces) + 1
+    assert result.loop_metrics.supervisor_jobs >= 1
+    assert result.loop_metrics.structural_threads
+    assert all(
+        name.startswith("cua-structural-loop")
+        for name in result.loop_metrics.structural_threads
+    )
+    assert result.loop_metrics.supervisor_threads
+    assert all(
+        name.startswith("cua-supervisor-loop")
+        for name in result.loop_metrics.supervisor_threads
+    )
+    assert result.loop_metrics.parallel_perception
     assert result.as_episode_result().success
 
 
@@ -169,6 +184,8 @@ def test_popup_invokes_supervisor_without_discarding_stored_plan() -> None:
     assert not recovery.postconditions_satisfied
     assert not recovery.accepted
     assert recovery.path == "deliberate"
+    assert result.loop_metrics is not None
+    assert "vlm-repair-action" in result.loop_metrics.supervisor_operations
     assert result.traces[1].plan_step_id == "enter-vendor"
     assert result.traces[1].accepted
     assert result.plans_created == 1
@@ -209,6 +226,12 @@ def test_reported_action_success_is_rejected_when_postcondition_fails() -> None:
     assert repaired.plan_step_id == rejected.plan_step_id == "enter-vendor"
     assert repaired.path == "recover"
     assert repaired.accepted
+    assert result.loop_metrics is not None
+    assert "vlm-repair-action" in result.loop_metrics.supervisor_operations
+    assert (
+        "commit-verified-anchor-repair"
+        in result.loop_metrics.supervisor_operations
+    )
     assert result.plans_created == 1
 
 

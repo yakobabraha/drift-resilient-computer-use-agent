@@ -319,6 +319,16 @@ def main() -> int:
                 "Episode vision recovery calls: "
                 f"{controller.reasoner.calls - vision_before}"
             )
+            if result.loop_metrics:
+                loops = result.loop_metrics
+                print(
+                    "Episode asynchronous loops: "
+                    f"reflex={loops.reflex_cycles}, "
+                    f"structural={loops.structural_updates}, "
+                    f"supervisor={loops.supervisor_jobs}, "
+                    f"parallel-perception="
+                    f"{'yes' if loops.parallel_perception else 'no'}"
+                )
 
         print(f"\nTotal planner calls: {planner.calls}")
         print(f"Validated plan cache hits: {planner.plan_cache_hits}")
