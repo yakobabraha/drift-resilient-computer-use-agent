@@ -31,7 +31,12 @@ def _run(drift: str, *, seed: int = 42):
             environment._start()
         except Exception as exc:
             pytest.skip(f"Playwright browser is not installed or cannot launch: {exc}")
-        agent = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+        agent = HierarchicalHybridAgent(
+            AgentConfig(
+                confidence_threshold=0.25,
+                require_visual_anchor_for_fast_path=False,
+            )
+        )
         return agent.run(environment, INVOICE_TASK, seed=seed)
     finally:
         environment.close()
@@ -62,7 +67,12 @@ def test_recovery_only_modes_are_not_misrepresented_as_supported() -> None:
 
 def test_second_identical_episode_uses_learned_visual_anchors() -> None:
     environment = make_invoice_environment(INVOICE_PAGE, headless=True)
-    agent = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+    agent = HierarchicalHybridAgent(
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        )
+    )
     try:
         try:
             environment._start()

@@ -124,7 +124,10 @@ def main() -> int:
     planner = OpenAIGeneralPlanner(model=args.planner_model or args.model)
     reasoner = OpenAIVisionReasoner(model=args.model)
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=args.threshold),
+        AgentConfig(
+            confidence_threshold=args.threshold,
+            require_visual_anchor_for_fast_path=True,
+        ),
         reasoner=reasoner,
     )
     if args.pip_mode:

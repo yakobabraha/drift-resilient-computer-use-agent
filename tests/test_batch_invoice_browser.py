@@ -26,7 +26,10 @@ def test_batch_reuses_verified_anchors_across_invoice_rows() -> None:
         InvoiceBatchItem(2, "Contoso Ltd", "INV-BATCH-2", "90.00", "2026-10-15"),
     )
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=0.25),
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        ),
         structural_mediator=StructuralMediator(
             affordance_integrator=HybridAffordanceIntegrator(
                 prefer_structural_fast_path=True

@@ -90,7 +90,10 @@ def main() -> int:
         headless=not args.headed,
     )
     agent = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=threshold),
+        AgentConfig(
+            confidence_threshold=threshold,
+            require_visual_anchor_for_fast_path=not args.offline_bootstrap,
+        ),
         reasoner=reasoner,
     )
 
@@ -112,6 +115,7 @@ def main() -> int:
             "drift": args.drift,
             "intensity": args.intensity,
             "threshold": threshold,
+            "require_visual_anchor_for_fast_path": not args.offline_bootstrap,
             "seed": args.seed,
             "fixed_seed": args.fixed_seed,
             "reasoner": "oracle-free structural bootstrap"

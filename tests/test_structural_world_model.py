@@ -279,7 +279,11 @@ class _WorldAwareEnvironment:
 def test_scene_graph_blocker_inhibits_otherwise_eligible_reflex() -> None:
     task = Task("blocked", (TaskStep("Vendor", ActionType.TYPE, "ACME"),))
     agent = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=0.25, max_steps=4),
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+            max_steps=4,
+        ),
         reasoner=_PopupReasoner(),
     )
 

@@ -132,7 +132,12 @@ def _run_twice_and_keep_anchor_cache():
         "amount 25.50, due on 2026-09-30, and submit it."
     )
     environment = PlaywrightEnvironment(PAGE, headless=True, action_settle_ms=80)
-    controller = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+    controller = HierarchicalHybridAgent(
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        )
+    )
     coordinator = ExecutionCoordinator(planner, controller)
     try:
         try:
@@ -184,7 +189,10 @@ def test_popup_is_dismissed_without_discarding_the_whole_plan() -> None:
     )
     supervisor = _PopupSupervisor()
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=0.25),
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        ),
         reasoner=supervisor,
     )
     goal = NaturalLanguageGoalInterpreter().interpret(

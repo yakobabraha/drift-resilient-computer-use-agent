@@ -643,7 +643,12 @@ def test_general_planner_runs_one_whole_plan_without_per_action_replanning() -> 
         client=SimpleNamespace(responses=responses),
         config=GeneralPlannerConfig(validation_retries=0),
     )
-    controller = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+    controller = HierarchicalHybridAgent(
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        )
+    )
     goal = NaturalLanguageGoalInterpreter().interpret(
         "Enter Atlas into the project name field."
     )
@@ -669,7 +674,12 @@ def test_successful_validated_plan_is_reused_on_identical_next_episode() -> None
             reuse_validated_plans=True,
         ),
     )
-    controller = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+    controller = HierarchicalHybridAgent(
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        )
+    )
     coordinator = ExecutionCoordinator(planner, controller)
     goal = NaturalLanguageGoalInterpreter().interpret(
         "Enter Atlas into the project name field."

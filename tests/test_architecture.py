@@ -11,6 +11,33 @@ from resilient_cua.simulator import DriftSchedule, DriftType, EnterpriseUISimula
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_visual_anchor_is_required_by_default(self):
+        config = AgentConfig()
+        self.assertTrue(config.require_visual_anchor_for_fast_path)
+
+        task = Task("one", (TaskStep("submit", ActionType.CLICK),))
+        result = HierarchicalHybridAgent(config).run(
+            EnterpriseUISimulator(DriftSchedule(probability=0.0)),
+            task,
+        )
+
+        self.assertTrue(result.success)
+        self.assertEqual(result.traces[0].path, "deliberate")
+
+    def test_structural_only_reflex_requires_explicit_ablation(self):
+        config = AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        )
+        task = Task("one", (TaskStep("submit", ActionType.CLICK),))
+        result = HierarchicalHybridAgent(config).run(
+            EnterpriseUISimulator(DriftSchedule(probability=0.0)),
+            task,
+        )
+
+        self.assertTrue(result.success)
+        self.assertEqual(result.traces[0].path, "fast_path")
+
     def test_dom_transduction_prunes_noninteractive_nodes(self):
         nodes = (
             DOMNode("x", "div", "generic", "Noise", Rect(0, 0, 10, 10)),

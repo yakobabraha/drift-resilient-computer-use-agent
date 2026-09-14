@@ -74,7 +74,11 @@ def main() -> int:
     planner = NorthwindCustomerPlanner()
     goal = planner.goal(args.customer, args.city)
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=args.threshold, max_steps=6),
+        AgentConfig(
+            confidence_threshold=args.threshold,
+            require_visual_anchor_for_fast_path=False,
+            max_steps=6,
+        ),
         structural_mediator=StructuralMediator(
             affordance_integrator=HybridAffordanceIntegrator(
                 prefer_structural_fast_path=True

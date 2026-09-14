@@ -80,7 +80,11 @@ def _environment(drift: str = "none"):
 
 def _coordinator(*, threshold: float = 0.25, max_steps: int = 20):
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=threshold, max_steps=max_steps),
+        AgentConfig(
+            confidence_threshold=threshold,
+            require_visual_anchor_for_fast_path=False,
+            max_steps=max_steps,
+        ),
         reasoner=ScriptedSupervisor(),
     )
     return ExecutionCoordinator(InvoicePlanner(), controller)

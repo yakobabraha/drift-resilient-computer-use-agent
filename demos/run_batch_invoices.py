@@ -149,8 +149,12 @@ def main() -> int:
         )
     except (SensorUnavailable, ValueError) as exc:
         parser.error(str(exc))
+    paper_faithful_anchors = not args.offline and not args.structural_only
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=threshold),
+        AgentConfig(
+            confidence_threshold=threshold,
+            require_visual_anchor_for_fast_path=paper_faithful_anchors,
+        ),
         reasoner=reasoner,
         structural_mediator=StructuralMediator(
             affordance_integrator=HybridAffordanceIntegrator(
@@ -179,6 +183,13 @@ def main() -> int:
     print(f"Invoices: {len(items)}")
     print(f"Drift: {args.drift}")
     print(f"Threshold tau: {threshold:.2f}")
+    print(
+        "Reflex eligibility: ",
+        "verified visual anchor required"
+        if paper_faithful_anchors
+        else "structural bootstrap ablation",
+        sep="",
+    )
     print(
         "Perception sensors: "
         + " + ".join(sensor.name for sensor in perception_sensors)

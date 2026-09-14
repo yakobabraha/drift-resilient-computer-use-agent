@@ -6,10 +6,10 @@ class AgentConfig:
     """Control parameters for the hierarchical policy."""
 
     confidence_threshold: float = 0.72
-    # Paper-faithful anchor experiments require the deterministic reflex to
-    # be backed by a cached visual match. When false, structural evidence may
-    # still qualify for the fast path for non-visual ablations.
-    require_visual_anchor_for_fast_path: bool = False
+    # In the reference architecture, System 1 is specifically the cached
+    # visual-anchor reflex. Structural-only grounding is still supported, but
+    # callers must opt into it explicitly as an ablation.
+    require_visual_anchor_for_fast_path: bool = True
     structural_weight: float = 0.35
     visual_weight: float = 0.65
     template_search_radius: int = 48

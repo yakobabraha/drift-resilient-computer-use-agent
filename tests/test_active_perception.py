@@ -251,7 +251,10 @@ class ForbiddenSupervisor:
 def test_coordinator_reobserves_after_hover_then_executes_same_plan_step() -> None:
     supervisor = ForbiddenSupervisor()
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=0.25),
+        AgentConfig(
+            confidence_threshold=0.25,
+            require_visual_anchor_for_fast_path=False,
+        ),
         reasoner=supervisor,
     )
     result = ExecutionCoordinator(RevealPlanner(), controller).run(

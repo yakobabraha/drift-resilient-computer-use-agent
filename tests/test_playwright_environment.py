@@ -73,7 +73,12 @@ def test_hybrid_agent_uses_environment_protocol_on_real_page() -> None:
         # Structural-only confidence is 0.35 * 0.75 = 0.2625 on the first
         # visit, before any visual anchor exists. A low bootstrap threshold
         # exercises the fast path without leaking simulator ground truth.
-        agent = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+        agent = HierarchicalHybridAgent(
+            AgentConfig(
+                confidence_threshold=0.25,
+                require_visual_anchor_for_fast_path=False,
+            )
+        )
         result = agent.run(env, task)
         assert result.success
         assert result.traces[0].path == "fast_path"

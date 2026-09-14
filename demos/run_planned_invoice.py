@@ -181,7 +181,10 @@ def main() -> int:
         headless=args.headless,
     )
     controller = HierarchicalHybridAgent(
-        AgentConfig(confidence_threshold=threshold),
+        AgentConfig(
+            confidence_threshold=threshold,
+            require_visual_anchor_for_fast_path=not args.offline,
+        ),
         reasoner=reasoner,
     )
     coordinator = ExecutionCoordinator(InvoicePlanner(), controller)

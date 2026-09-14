@@ -32,7 +32,13 @@ def main() -> int:
         completion_text="Success",
     )
     try:
-        agent = HierarchicalHybridAgent(AgentConfig(confidence_threshold=0.25))
+        agent = HierarchicalHybridAgent(
+            AgentConfig(
+                confidence_threshold=0.25,
+                # This smoke test deliberately validates structural bootstrap.
+                require_visual_anchor_for_fast_path=False,
+            )
+        )
         result = agent.run(environment, task)
         trace = result.traces[0] if result.traces else None
         print(f"Page: {filename}")

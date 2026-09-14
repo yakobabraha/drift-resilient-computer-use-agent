@@ -29,7 +29,10 @@ def main() -> None:
     parser.add_argument("--drift-probability", type=float, default=0.45)
     parser.add_argument("--threshold", type=float, default=0.72)
     args = parser.parse_args()
-    config = AgentConfig(confidence_threshold=args.threshold)
+    config = AgentConfig(
+        confidence_threshold=args.threshold,
+        require_visual_anchor_for_fast_path=True,
+    )
     drift = DriftSchedule(probability=args.drift_probability)
     environment = lambda: EnterpriseUISimulator(drift)
     task = invoice_task()

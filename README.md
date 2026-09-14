@@ -397,6 +397,23 @@ selecting it should confirm that `TesseractOCRSensor.available` is true.
 
 ### VLM-to-anchor self-healing
 
+`AgentConfig` now requires a verified visual anchor for `fast_path` by default.
+Consequently, a cold target cannot be called a System-1 reflex merely because
+DOM/UIA identifies it confidently: the target is routed to System 2, its action
+is monitored, and only the verified result is installed in the anchor cache.
+Subsequent observations can use that cached visual match as the cheap reflex.
+
+Structural-only execution remains available by explicitly setting
+`require_visual_anchor_for_fast_path=False`. The offline Playwright bootstrap,
+`--structural-only`, and legacy structural smoke tests do this deliberately and
+must be reported as ablations rather than as the paper-faithful main condition.
+
+The general default `tau = 0.72` is a provisional operating point, not a claim
+of universal calibration. The stricter Access anchor experiment defaults to
+`tau = 0.90`, matching the reference presentation. Evaluation should sweep tau
+on a held-out calibration set and report the latency/success trade-off; it
+should not select tau using the final benchmark episodes.
+
 The supervisor-to-reflex repair contract is now explicit. An advancing VLM
 decision carries a `GroundingRepair` containing the stable semantic target,
 observed label, selected bounds, confidence, source, and optional node ID. A
