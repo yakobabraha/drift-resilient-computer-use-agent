@@ -7,10 +7,37 @@ from resilient_cua.config import AgentConfig
 from resilient_cua.evaluation import aggregate
 from resilient_cua.models import ActionType, DOMNode, Rect, Task, TaskStep
 from resilient_cua.perception import AnchorCache, DOMTransducer
+from resilient_cua.reasoning import OracleVLM
 from resilient_cua.simulator import DriftSchedule, DriftType, EnterpriseUISimulator
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_deliberative_recovery_receives_current_world_model(self):
+        class RecordingReasoner:
+            last_latency_ms = 1.0
+
+            def __init__(self):
+                self.world_model = None
+
+            def reason(self, observation, step, *, world_model=None):
+                self.world_model = world_model
+                return OracleVLM().reason(
+                    observation,
+                    step,
+                    world_model=world_model,
+                )
+
+        reasoner = RecordingReasoner()
+        task = Task("one", (TaskStep("submit", ActionType.CLICK),))
+        result = HierarchicalHybridAgent(reasoner=reasoner).run(
+            EnterpriseUISimulator(DriftSchedule(probability=0.0)),
+            task,
+        )
+
+        self.assertTrue(result.success)
+        self.assertIsNotNone(reasoner.world_model)
+        self.assertTrue(reasoner.world_model.scene_graph.entities)
+
     def test_visual_anchor_is_required_by_default(self):
         config = AgentConfig()
         self.assertTrue(config.require_visual_anchor_for_fast_path)

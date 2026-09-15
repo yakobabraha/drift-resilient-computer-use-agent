@@ -172,7 +172,13 @@ class SemanticEntityResolver:
             context_failed = False
             for context in contexts:
                 possible = [
-                    ancestor
+                    (
+                        ancestor,
+                        graph.containment_confidence(
+                            ancestor.entity_id,
+                            entity.entity_id,
+                        ),
+                    )
                     for ancestor in ancestors
                     if (context.kind is None or ancestor.kind == context.kind)
                     and (
@@ -192,10 +198,11 @@ class SemanticEntityResolver:
                 if context.description:
                     contextual = [
                         (
-                            _semantic_similarity(context.display_name, ancestor.name),
+                            _semantic_similarity(context.display_name, ancestor.name)
+                            * containment_confidence,
                             ancestor,
                         )
-                        for ancestor in possible
+                        for ancestor, containment_confidence in possible
                     ]
                     contextual = [item for item in contextual if item[0] >= self.threshold]
                     if not contextual:
@@ -206,7 +213,8 @@ class SemanticEntityResolver:
                         key=lambda item: (item[0], -item[1].bounds.y, -item[1].bounds.x),
                     )
                 elif possible:
-                    context_score, matched_context = 0.95, possible[0]
+                    matched_context, containment_confidence = possible[0]
+                    context_score = 0.95 * containment_confidence
                 else:
                     context_failed = True
                     break
@@ -216,19 +224,24 @@ class SemanticEntityResolver:
                 continue
 
             best = SemanticEntityMatch(entity, 0.0, "none", "")
-            labels = graph.related(
+            label_edges = graph.relation_edges(
                 entity.entity_id,
                 SceneRelationType.LABELS,
                 outgoing=False,
             )
-            for label in labels:
-                score = 0.98 * _semantic_similarity(intent, label.name)
+            for edge in label_edges:
+                label = graph.entities[edge.source_id]
+                score = (
+                    0.98
+                    * edge.confidence
+                    * _semantic_similarity(intent, label.name)
+                )
                 if score > best.confidence:
                     best = SemanticEntityMatch(
                         entity,
                         score,
                         "graph-label",
-                        label.name,
+                        f"{label.name} ({edge.evidence}, relation={edge.confidence:.3f})",
                     )
             for source, evidence, reliability in self._evidence_strings(entity):
                 score = reliability * _semantic_similarity(intent, evidence)

@@ -174,6 +174,17 @@ def test_hierarchy_infers_smallest_geometric_container_without_parent_hint() -> 
     assert dismiss.parent_id == "policy-dialog"
     assert dismiss.grouping_confidence == 0.8
 
+    graph = SemanticSceneGraphBuilder().build(hierarchy)
+    containment = next(
+        edge
+        for edge in graph.relations
+        if edge.source_id == "policy-dialog"
+        and edge.relation == SceneRelationType.CONTAINS
+        and edge.target_id == "dismiss-popup"
+    )
+    assert containment.confidence == 0.8
+    assert containment.evidence == "geometric-containment"
+
 
 def test_scene_graph_exposes_semantic_functional_and_blocking_relations() -> None:
     world = StructuralMediator().analyze(_invoice_observation())
@@ -191,6 +202,18 @@ def test_scene_graph_exposes_semantic_functional_and_blocking_relations() -> Non
     assert [item.entity_id for item in graph.blockers_of("vendor")] == [
         "policy-dialog"
     ]
+    assert 0.0 < graph.get("vendor").confidence < 1.0
+    label_edge = next(
+        edge
+        for edge in graph.relations
+        if edge.source_id == "vendor-label"
+        and edge.relation == SceneRelationType.LABELS
+        and edge.target_id == "vendor"
+    )
+    assert 0.0 < label_edge.confidence < 1.0
+    assert label_edge.evidence == "declared-label-for"
+    assert all(0.0 <= edge.confidence <= 1.0 for edge in graph.relations)
+    assert all(edge.evidence for edge in graph.relations)
 
 
 def test_relocation_changes_coordinates_not_semantic_relations() -> None:

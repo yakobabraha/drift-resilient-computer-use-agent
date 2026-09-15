@@ -23,7 +23,7 @@ from .planning import (
     PlanStep,
     parse_ui_number,
 )
-from .scene_graph import SemanticSceneGraph
+from .scene_graph import SceneRelationType, SemanticSceneGraph
 
 
 def _normalise(text: str) -> str:
@@ -743,12 +743,21 @@ class OpenAIGeneralPlanner:
                     "role": entity.role,
                     "name": None if identity_masked else entity.name,
                     "enabled": entity.enabled,
+                    "confidence": round(entity.confidence, 4),
                     "properties": self._planner_properties(entity.properties),
                     "ancestors": [
                         {
                             "kind": parent.kind.value,
                             "role": parent.role,
                             "name": parent.name,
+                            "confidence": round(parent.confidence, 4),
+                            "containment_confidence": round(
+                                graph.containment_confidence(
+                                    parent.entity_id,
+                                    entity.entity_id,
+                                ),
+                                4,
+                            ),
                             "properties": self._planner_properties(parent.properties),
                         }
                         for parent in ancestors[: self.config.max_ancestor_depth]
@@ -757,11 +766,41 @@ class OpenAIGeneralPlanner:
                     "blockers": [
                         blocker.entity_id for blocker in graph.blockers_of(entity.entity_id)
                     ][:8],
+                    "blocker_relations": [
+                        {
+                            "source": edge.source_id,
+                            "confidence": round(edge.confidence, 4),
+                            "evidence": edge.evidence,
+                        }
+                        for edge in graph.relations
+                        if edge.relation == SceneRelationType.BLOCKS
+                        and edge.target_id
+                        in {
+                            entity.entity_id,
+                            *(ancestor.entity_id for ancestor in ancestors),
+                        }
+                    ][:8],
                 }
             )
+        selected_ids = {graph.root_id} | {
+            entity["entity_id"]
+            for entity in entities
+            if entity["entity_id"] is not None
+        }
         return {
             "root_id": graph.root_id,
             "entities": entities,
+            "relations": [
+                {
+                    "source": edge.source_id,
+                    "relation": edge.relation.value,
+                    "target": edge.target_id,
+                    "confidence": round(edge.confidence, 4),
+                    "evidence": edge.evidence,
+                }
+                for edge in graph.relations
+                if edge.source_id in selected_ids and edge.target_id in selected_ids
+            ],
             "truncated": len(ordered) > len(entities),
         }
 

@@ -34,6 +34,7 @@ class SceneEntity:
     enabled: bool
     source_id: str | None
     properties: Mapping[str, str]
+    confidence: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class SceneRelation:
     relation: SceneRelationType
     target_id: str
     confidence: float
+    evidence: str = ""
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,48 @@ class SemanticSceneGraph:
                 if edge.target_id == entity_id and edge.relation == relation_type
             ]
         return tuple(self.entities[item] for item in ids)
+
+    def relation_edges(
+        self,
+        entity_id: str,
+        relation: SceneRelationType | str,
+        *,
+        outgoing: bool = True,
+    ) -> tuple[SceneRelation, ...]:
+        """Return relations without discarding confidence or provenance."""
+        relation_type = SceneRelationType(relation)
+        return tuple(
+            edge
+            for edge in self.relations
+            if edge.relation == relation_type
+            and (
+                edge.source_id == entity_id
+                if outgoing
+                else edge.target_id == entity_id
+            )
+        )
+
+    def containment_confidence(self, container_id: str, entity_id: str) -> float:
+        """Best conservative confidence across containment paths."""
+        if container_id == entity_id:
+            return 1.0
+        pending: list[tuple[str, float]] = [(entity_id, 1.0)]
+        best: dict[str, float] = {entity_id: 1.0}
+        while pending:
+            current, path_confidence = pending.pop(0)
+            for edge in self.relation_edges(
+                current,
+                SceneRelationType.CONTAINS,
+                outgoing=False,
+            ):
+                confidence = min(path_confidence, edge.confidence)
+                if confidence <= best.get(edge.source_id, -1.0):
+                    continue
+                if edge.source_id == container_id:
+                    return confidence
+                best[edge.source_id] = confidence
+                pending.append((edge.source_id, confidence))
+        return 0.0
 
     def ancestors_of(self, entity_id: str) -> tuple[SceneEntity, ...]:
         ancestors: list[SceneEntity] = []
@@ -189,8 +233,8 @@ class SemanticSceneGraphBuilder:
         cls,
         label: UIHierarchyNode,
         control: UIHierarchyNode,
-    ) -> float | None:
-        """Return spatial label distance for conventional left/above layouts."""
+    ) -> tuple[float, float, str] | None:
+        """Return distance, confidence, and evidence for a label hypothesis."""
 
         vertical_overlap = cls._overlap(
             label.bounds.y,
@@ -201,7 +245,16 @@ class SemanticSceneGraphBuilder:
         min_height = max(1, min(label.bounds.height, control.bounds.height))
         left_gap = control.bounds.x - (label.bounds.x + label.bounds.width)
         if 0 <= left_gap <= 260 and vertical_overlap / min_height >= 0.45:
-            return float(left_gap + abs(label.bounds.center[1] - control.bounds.center[1]))
+            centre_delta = abs(label.bounds.center[1] - control.bounds.center[1])
+            confidence = max(
+                0.70,
+                0.99 - 0.18 * (left_gap / 260) - 0.10 * (centre_delta / min_height),
+            )
+            return (
+                float(left_gap + centre_delta),
+                confidence,
+                "same-row-label-proximity",
+            )
 
         horizontal_overlap = cls._overlap(
             label.bounds.x,
@@ -212,10 +265,28 @@ class SemanticSceneGraphBuilder:
         min_width = max(1, min(label.bounds.width, control.bounds.width))
         above_gap = control.bounds.y - (label.bounds.y + label.bounds.height)
         if 0 <= above_gap <= 100 and horizontal_overlap / min_width >= 0.35:
-            return float(
-                above_gap + abs(label.bounds.center[0] - control.bounds.center[0])
+            centre_delta = abs(label.bounds.center[0] - control.bounds.center[0])
+            confidence = max(
+                0.68,
+                0.95 - 0.18 * (above_gap / 100) - 0.08 * (centre_delta / min_width),
+            )
+            return (
+                float(above_gap + centre_delta),
+                confidence,
+                "above-label-proximity",
             )
         return None
+
+    @staticmethod
+    def _node_confidence(node: UIHierarchyNode) -> float:
+        try:
+            perceptual = float(node.attributes.get("perception-confidence", "1.0"))
+        except ValueError:
+            perceptual = 0.0
+        return max(
+            0.0,
+            min(1.0, perceptual, node.grouping_confidence),
+        )
 
     def build(self, hierarchy: UIHierarchy) -> SemanticSceneGraph:
         entities = {
@@ -228,23 +299,70 @@ class SemanticSceneGraphBuilder:
                 enabled=node.enabled,
                 source_id=node.source_id,
                 properties=dict(node.attributes),
+                confidence=self._node_confidence(node),
             )
             for node in hierarchy.nodes.values()
         }
 
-        relation_keys: set[tuple[str, SceneRelationType, str]] = set()
+        relation_evidence: dict[
+            tuple[str, SceneRelationType, str], tuple[float, str]
+        ] = {}
 
-        def add(source: str, relation: SceneRelationType, target: str) -> None:
+        def add(
+            source: str,
+            relation: SceneRelationType,
+            target: str,
+            confidence: float,
+            evidence: str,
+        ) -> None:
             if source in entities and target in entities and source != target:
-                relation_keys.add((source, relation, target))
+                confidence = max(
+                    0.0,
+                    min(
+                        1.0,
+                        confidence,
+                        entities[source].confidence,
+                        entities[target].confidence,
+                    ),
+                )
+                key = (source, relation, target)
+                previous = relation_evidence.get(key)
+                if previous is None or confidence > previous[0]:
+                    relation_evidence[key] = (confidence, evidence)
 
         for node in hierarchy.nodes.values():
             if node.parent_id is not None:
-                add(node.parent_id, SceneRelationType.CONTAINS, node.node_id)
+                parent = hierarchy.nodes[node.parent_id]
+                confidence = min(
+                    node.grouping_confidence,
+                    parent.grouping_confidence
+                    if parent.source_id is None
+                    else 1.0,
+                )
+                evidence = (
+                    parent.attributes.get("grouping-rule", "synthesized-containment")
+                    if parent.source_id is None
+                    else "declared-parent"
+                    if node.grouping_confidence >= 0.999
+                    else "geometric-containment"
+                )
+                add(
+                    node.parent_id,
+                    SceneRelationType.CONTAINS,
+                    node.node_id,
+                    confidence,
+                    evidence,
+                )
 
             labelled_target = node.attributes.get("for")
             if node.kind == HierarchyNodeKind.LABEL and labelled_target:
-                add(node.node_id, SceneRelationType.LABELS, labelled_target)
+                add(
+                    node.node_id,
+                    SceneRelationType.LABELS,
+                    labelled_target,
+                    1.0,
+                    "declared-label-for",
+                )
 
             if (
                 node.kind == HierarchyNodeKind.CONTROL
@@ -254,7 +372,13 @@ class SemanticSceneGraphBuilder:
                     hierarchy, node.node_id, HierarchyNodeKind.FORM
                 )
                 if form is not None:
-                    add(node.node_id, SceneRelationType.SUBMITS, form.node_id)
+                    add(
+                        node.node_id,
+                        SceneRelationType.SUBMITS,
+                        form.node_id,
+                        0.99,
+                        "submit-control-within-form",
+                    )
 
         # Desktop UIA commonly exposes a label and its editor as separate flat
         # siblings without an HTML-style ``for`` attribute. Infer LABELS from
@@ -273,7 +397,7 @@ class SemanticSceneGraphBuilder:
         for control in controls:
             if any(
                 relation == SceneRelationType.LABELS and target == control.node_id
-                for _source, relation, target in relation_keys
+                for _source, relation, target in relation_evidence
             ):
                 continue
             control_form = self._nearest_ancestor(
@@ -281,7 +405,7 @@ class SemanticSceneGraphBuilder:
                 control.node_id,
                 HierarchyNodeKind.FORM,
             )
-            nearby: list[tuple[float, UIHierarchyNode]] = []
+            nearby: list[tuple[float, float, str, UIHierarchyNode]] = []
             for label in label_candidates:
                 if not label.name.strip():
                     continue
@@ -297,15 +421,25 @@ class SemanticSceneGraphBuilder:
                 )
                 if not same_context:
                     continue
-                distance = self._label_distance(label, control)
-                if distance is not None:
-                    nearby.append((distance, label))
+                affinity = self._label_distance(label, control)
+                if affinity is not None:
+                    distance, confidence, evidence = affinity
+                    nearby.append((distance, confidence, evidence, label))
             if nearby:
-                _distance, label = min(
+                _distance, confidence, evidence, label = min(
                     nearby,
-                    key=lambda item: (item[0], item[1].bounds.y, item[1].bounds.x),
+                    key=lambda item: (item[0], item[3].bounds.y, item[3].bounds.x),
                 )
-                add(label.node_id, SceneRelationType.LABELS, control.node_id)
+                parent = hierarchy.get(control.parent_id) if control.parent_id else None
+                if parent is not None and parent.source_id is None:
+                    confidence = min(confidence, parent.grouping_confidence)
+                add(
+                    label.node_id,
+                    SceneRelationType.LABELS,
+                    control.node_id,
+                    confidence,
+                    evidence,
+                )
 
         forms = hierarchy.find(kind=HierarchyNodeKind.FORM)
         dialogs = hierarchy.find(kind=HierarchyNodeKind.DIALOG)
@@ -314,7 +448,13 @@ class SemanticSceneGraphBuilder:
                 continue
             for form in forms:
                 if not hierarchy.contains(dialog.node_id, form.node_id):
-                    add(dialog.node_id, SceneRelationType.BLOCKS, form.node_id)
+                    add(
+                        dialog.node_id,
+                        SceneRelationType.BLOCKS,
+                        form.node_id,
+                        0.98,
+                        "aria-modal-dialog",
+                    )
 
         for parent in hierarchy.nodes.values():
             siblings = [
@@ -340,27 +480,77 @@ class SemanticSceneGraphBuilder:
                         vertical_overlap > 0
                         and first.bounds.x + first.bounds.width <= second.bounds.x
                     ):
-                        add(first.node_id, SceneRelationType.LEFT_OF, second.node_id)
+                        confidence = 0.60 + 0.35 * min(
+                            1.0,
+                            vertical_overlap
+                            / max(1, min(first.bounds.height, second.bounds.height)),
+                        )
+                        add(
+                            first.node_id,
+                            SceneRelationType.LEFT_OF,
+                            second.node_id,
+                            confidence,
+                            "horizontal-order-with-vertical-overlap",
+                        )
                     elif (
                         vertical_overlap > 0
                         and second.bounds.x + second.bounds.width <= first.bounds.x
                     ):
-                        add(second.node_id, SceneRelationType.LEFT_OF, first.node_id)
+                        confidence = 0.60 + 0.35 * min(
+                            1.0,
+                            vertical_overlap
+                            / max(1, min(first.bounds.height, second.bounds.height)),
+                        )
+                        add(
+                            second.node_id,
+                            SceneRelationType.LEFT_OF,
+                            first.node_id,
+                            confidence,
+                            "horizontal-order-with-vertical-overlap",
+                        )
                     if (
                         horizontal_overlap > 0
                         and first.bounds.y + first.bounds.height <= second.bounds.y
                     ):
-                        add(first.node_id, SceneRelationType.ABOVE, second.node_id)
+                        confidence = 0.60 + 0.35 * min(
+                            1.0,
+                            horizontal_overlap
+                            / max(1, min(first.bounds.width, second.bounds.width)),
+                        )
+                        add(
+                            first.node_id,
+                            SceneRelationType.ABOVE,
+                            second.node_id,
+                            confidence,
+                            "vertical-order-with-horizontal-overlap",
+                        )
                     elif (
                         horizontal_overlap > 0
                         and second.bounds.y + second.bounds.height <= first.bounds.y
                     ):
-                        add(second.node_id, SceneRelationType.ABOVE, first.node_id)
+                        confidence = 0.60 + 0.35 * min(
+                            1.0,
+                            horizontal_overlap
+                            / max(1, min(first.bounds.width, second.bounds.width)),
+                        )
+                        add(
+                            second.node_id,
+                            SceneRelationType.ABOVE,
+                            first.node_id,
+                            confidence,
+                            "vertical-order-with-horizontal-overlap",
+                        )
 
         relations = tuple(
-            SceneRelation(source, relation, target, confidence=1.0)
+            SceneRelation(
+                source,
+                relation,
+                target,
+                confidence=relation_evidence[(source, relation, target)][0],
+                evidence=relation_evidence[(source, relation, target)][1],
+            )
             for source, relation, target in sorted(
-                relation_keys, key=lambda item: (item[0], item[1].value, item[2])
+                relation_evidence, key=lambda item: (item[0], item[1].value, item[2])
             )
         )
         return SemanticSceneGraph(entities, relations, hierarchy.root_id)

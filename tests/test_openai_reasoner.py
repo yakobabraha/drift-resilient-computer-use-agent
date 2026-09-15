@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
 
 from resilient_cua.models import ActionType, DOMNode, Observation, Rect, TaskStep
 from resilient_cua.reasoning import OpenAIVisionReasoner, VisionDecision
+from resilient_cua.world_model import StructuralMediator
 
 
 class FakeResponses:
@@ -88,6 +90,73 @@ def test_vlm_selects_dom_node_and_preserves_exact_task_value() -> None:
     assert "supplier-field" in content[0]["text"]
     assert "ACME GmbH" not in content[0]["text"]
     assert content[1]["image_url"].startswith("data:image/png;base64,")
+
+
+def test_vlm_recovery_consumes_compact_scene_graph_and_selects_entity() -> None:
+    observation = _observation()
+    world = StructuralMediator().analyze(observation)
+    decision = VisionDecision(
+        action="type",
+        selected_entity_id="supplier-field",
+        observed_name="Supplier organisation",
+        advances_task=True,
+        confidence=0.93,
+        rationale="Graph label and hierarchy identify the vendor field",
+    )
+    client = FakeClient(decision)
+    reasoner = OpenAIVisionReasoner(model="test-model", client=client)
+
+    action = reasoner.reason(
+        observation,
+        TaskStep("Vendor", ActionType.TYPE, "ACME GmbH"),
+        world_model=world,
+    )
+
+    request_text = client.responses.calls[0]["input"][1]["content"][0]["text"]
+    payload = json.loads(request_text.split("\n", 1)[1])
+    assert payload["context_source"] == "semantic-scene-graph"
+    assert "interactive_nodes" not in payload
+    graph = payload["scene_graph"]
+    supplier = next(
+        entity
+        for entity in graph["entities"]
+        if entity["entity_id"] == "supplier-field"
+    )
+    assert supplier["source_node_id"] == "supplier-field"
+    assert supplier["confidence"] < 1.0
+    assert any(
+        relation["relation"] == "contains"
+        and relation["target"] == "supplier-field"
+        and relation["confidence"] < 1.0
+        and relation["evidence"]
+        for relation in graph["relations"]
+    )
+    assert action.point == (50, 40)
+    assert action.target_id == "Vendor"
+    assert action.grounding_repair is not None
+    assert action.grounding_repair.selected_node_id == "supplier-field"
+
+
+def test_vlm_cannot_execute_a_synthetic_scene_graph_container() -> None:
+    observation = _observation()
+    world = StructuralMediator().analyze(observation)
+    decision = VisionDecision(
+        action="click",
+        selected_entity_id=world.scene_graph.root_id,
+        advances_task=True,
+        confidence=0.99,
+        rationale="Invalid attempt to click a structural container",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        observation,
+        TaskStep("Submit", ActionType.CLICK),
+        world_model=world,
+    )
+
+    assert action.kind == ActionType.FAIL
+    assert action.rationale == "vlm-selected-invalid-or-missing-target"
 
 
 def test_vlm_can_dismiss_blocking_ui_without_advancing_task() -> None:

@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from resilient_cua.hierarchy import HierarchyNodeKind, VisualHierarchySynthesizer
 from resilient_cua.models import DOMNode, Observation, Rect
 from resilient_cua.planning import ContextQuery, EntityQuery
-from resilient_cua.scene_graph import SceneRelationType, SemanticSceneGraphBuilder
+from resilient_cua.scene_graph import (
+    SceneRelationType,
+    SemanticSceneGraph,
+    SemanticSceneGraphBuilder,
+)
+from resilient_cua.semantic_grounding import SemanticEntityResolver
 
 
 def _opaque_form_observation(*, duplicate_customer: bool = False) -> Observation:
@@ -78,6 +85,45 @@ def _graph(*, duplicate_customer: bool = False):
     observation = _opaque_form_observation(duplicate_customer=duplicate_customer)
     hierarchy = VisualHierarchySynthesizer().synthesize(observation)
     return SemanticSceneGraphBuilder().build(hierarchy)
+
+
+def test_label_relation_uncertainty_attenuates_semantic_grounding() -> None:
+    graph = _graph()
+    original_edge = next(
+        edge
+        for edge in graph.relations
+        if edge.relation == SceneRelationType.LABELS
+        and edge.target_id == "opaque-17"
+    )
+    uncertain = SemanticSceneGraph(
+        graph.entities,
+        tuple(
+            replace(edge, confidence=0.4, evidence="uncertain-test-label")
+            if edge is original_edge
+            else edge
+            for edge in graph.relations
+        ),
+        graph.root_id,
+    )
+    # Disable the independent ambiguity guard so this test isolates relation
+    # confidence propagation rather than intentionally failing closed.
+    resolver = SemanticEntityResolver(threshold=0.1, ambiguity_margin=0.0)
+
+    trusted_match = resolver.resolve(
+        graph,
+        intent="Customer",
+        role="textbox",
+        enabled=True,
+    )[0]
+    uncertain_match = resolver.resolve(
+        uncertain,
+        intent="Customer",
+        role="textbox",
+        enabled=True,
+    )[0]
+
+    assert uncertain_match.confidence < trusted_match.confidence
+    assert "relation=0.400" in uncertain_match.evidence
 
 
 def _order_grid_observation() -> Observation:

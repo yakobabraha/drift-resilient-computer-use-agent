@@ -414,6 +414,29 @@ of universal calibration. The stricter Access anchor experiment defaults to
 on a held-out calibration set and report the latency/success trade-off; it
 should not select tau using the final benchmark episodes.
 
+### Scene-graph-grounded recovery and uncertainty
+
+The VLA supervisor now consumes a bounded, task-relevant projection of the
+current synthesized world model. The recovery payload includes Semantic Scene
+Graph entities, containment/spatial/functional relations, source node IDs,
+coordinates, confidence, and evidence. The model selects a graph
+`selected_entity_id`; local code translates that entity into an executable
+point and, where available, its DOM/UIA source node. Raw interactive nodes are
+used only as a compatibility fallback when `OpenAIVisionReasoner` is invoked
+directly without a world model. Normal `HierarchicalHybridAgent` recovery
+always supplies its current world model.
+
+Uncertainty is preserved across the structural pipeline. A graph entity's
+confidence is the conservative minimum of its fused perceptual confidence and
+hierarchy-grouping confidence. Relation confidence is additionally bounded by
+both endpoint entities and by the evidence used to infer it: declared parent,
+geometric containment, label proximity, alignment, submit semantics, or modal
+blocking. Every relation records that evidence. Semantic grounding discounts
+label and ancestor-context matches by the relevant relation/path confidence,
+while uncertain modal blockers still inhibit execution under the fail-closed
+safety policy. The general planner and VLA recovery prompt both receive these
+confidence and evidence values.
+
 The supervisor-to-reflex repair contract is now explicit. An advancing VLM
 decision carries a `GroundingRepair` containing the stable semantic target,
 observed label, selected bounds, confidence, source, and optional node ID. A

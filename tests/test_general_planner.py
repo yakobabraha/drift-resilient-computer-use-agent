@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -39,6 +40,43 @@ from resilient_cua.scene_graph import (
 
 
 FIELD = Rect(30, 25, 100, 30)
+
+
+def test_planner_graph_payload_preserves_entity_and_relation_uncertainty() -> None:
+    graph = _graph()
+    entities = dict(graph.entities)
+    entities["project-name"] = replace(
+        entities["project-name"],
+        confidence=0.73,
+    )
+    relations = (
+        SceneRelation(
+            "root",
+            SceneRelationType.CONTAINS,
+            "project-name",
+            0.61,
+            "geometric-test",
+        ),
+    )
+    uncertain = SemanticSceneGraph(entities, relations, graph.root_id)
+    planner = OpenAIGeneralPlanner(
+        client=SimpleNamespace(responses=None),
+        config=GeneralPlannerConfig(validation_retries=0),
+    )
+
+    payload = planner._graph_payload(uncertain)
+
+    project = next(
+        entity
+        for entity in payload["entities"]
+        if entity["entity_id"] == "project-name"
+    )
+    assert project["confidence"] == 0.73
+    relation = next(
+        edge for edge in payload["relations"] if edge["target"] == "project-name"
+    )
+    assert relation["confidence"] == 0.61
+    assert relation["evidence"] == "geometric-test"
 
 
 def _graph(value: str = "", saved: str = "false") -> SemanticSceneGraph:

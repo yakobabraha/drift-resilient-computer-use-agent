@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
@@ -81,7 +82,26 @@ class HierarchicalHybridAgent:
         observation: Observation,
         step: TaskStep,
     ) -> tuple[Action, float]:
-        action = self.reasoner.reason(observation, step)
+        reason = self.reasoner.reason
+        try:
+            parameters = inspect.signature(reason).parameters.values()
+            accepts_world_model = any(
+                parameter.name == "world_model"
+                or parameter.kind == inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters
+            )
+        except (TypeError, ValueError):
+            accepts_world_model = False
+        if accepts_world_model:
+            action = reason(
+                observation,
+                step,
+                world_model=self.world_model,
+            )
+        else:
+            # Compatibility boundary for deterministic test doubles and
+            # external reasoners implementing the earlier two-argument API.
+            action = reason(observation, step)
         measured = getattr(self.reasoner, "last_latency_ms", None)
         latency = float(measured) if measured is not None else self.config.vlm_latency_ms
         return action, latency
