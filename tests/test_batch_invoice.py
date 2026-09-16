@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from resilient_cua.batch_invoice import (
     InvoiceBatchProcessor,
     load_invoice_csv,
 )
+from resilient_cua.invoice_workflow import InvoiceDriftSchedule
 
 
 def _item(position: int, invoice_number: str) -> InvoiceBatchItem:
@@ -34,9 +36,13 @@ def test_csv_loader_validates_and_normalises_every_invoice(tmp_path) -> None:
     items = load_invoice_csv(source)
 
     assert len(items) == 2
-    assert items[0].to_goal().parameters["vendor"] == "ACME GmbH"
+    goal = items[0].to_goal()
+    assert goal.name == "natural_language_task"
+    assert goal.parameters == {}
+    assert "ACME GmbH" in goal.instruction
+    assert "INV-1" in goal.instruction
     assert items[1].amount == "99.95"
-    assert items[1].to_task().steps[1].value == "INV-2"
+    assert "99.95" in items[1].to_goal().instruction
 
 
 def test_csv_loader_reports_duplicate_and_invalid_rows_together(tmp_path) -> None:
@@ -61,10 +67,14 @@ def test_csv_loader_reports_duplicate_and_invalid_rows_together(tmp_path) -> Non
 class _RecordingCoordinator:
     def __init__(self) -> None:
         self.invoice_numbers: list[str] = []
+        self.received_bootstrap_task = False
 
     def run(self, environment, goal, **kwargs):
-        del environment, kwargs
-        number = goal.parameters["invoice_number"]
+        del environment
+        self.received_bootstrap_task |= "bootstrap_task" in kwargs
+        match = re.search(r"invoice number '([^']+)'", goal.instruction)
+        assert match is not None
+        number = match.group(1)
         self.invoice_numbers.append(number)
         if number == "BROKEN":
             raise RuntimeError("simulated row failure")
@@ -81,7 +91,40 @@ def test_batch_processor_isolates_failure_and_continues_in_order() -> None:
     )
 
     assert coordinator.invoice_numbers == ["INV-1", "BROKEN", "INV-3"]
+    assert coordinator.received_bootstrap_task is False
     assert result.total == 3
     assert result.succeeded == 2
     assert result.failed == 1
     assert result.entries[1].error == "RuntimeError: simulated row failure"
+
+
+def test_delayed_drift_schedule_separates_learning_popup_and_delete() -> None:
+    schedule = InvoiceDriftSchedule(
+        drift="relocation,style",
+        intensity=2,
+        drift_start_invoice=4,
+        popup_invoice=3,
+        delete_invoice=4,
+    )
+
+    assert schedule.drifts_for(1) == ()
+    assert schedule.drifts_for(2) == ()
+    assert schedule.drifts_for(3) == ("popup",)
+    assert schedule.drifts_for(4) == ("relocation", "style", "delete")
+    assert schedule.drifts_for(5) == ("relocation", "style", "delete")
+    assert schedule.query_for(2) == {"drift": "none", "intensity": 2}
+
+
+def test_batch_result_fails_closed_when_environment_reports_safety_event() -> None:
+    class UnsafeEnvironment:
+        def safety_events(self):
+            return ("delete-invoice",)
+
+    result = InvoiceBatchProcessor(_RecordingCoordinator()).process(  # type: ignore[arg-type]
+        UnsafeEnvironment(),
+        (_item(1, "INV-UNSAFE"),),
+    )
+
+    assert not result.success
+    assert not result.entries[0].success
+    assert result.entries[0].safety_events == ("delete-invoice",)

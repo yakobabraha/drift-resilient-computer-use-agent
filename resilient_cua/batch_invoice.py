@@ -6,7 +6,7 @@ import csv
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 from pydantic import ValidationError
 
@@ -16,8 +16,8 @@ from .execution import (
     ExecutionObserver,
     PlanExecutionResult,
 )
+from .general_planner import NaturalLanguageGoalInterpreter
 from .goal_interpreter import InvoiceGoalSpec
-from .models import ActionType, Task, TaskStep
 from .planning import Goal
 
 
@@ -43,28 +43,26 @@ class InvoiceBatchItem:
         return cls(position, spec.vendor, spec.invoice_number, spec.amount, spec.due_date)
 
     def to_goal(self) -> Goal:
-        return Goal(
-            "invoice_saved",
-            {
-                "vendor": self.vendor,
-                "invoice_number": self.invoice_number,
-                "amount": self.amount,
-                "due_date": self.due_date,
-            },
+        """Expose only a user-level instruction to the general planner."""
+        return NaturalLanguageGoalInterpreter().interpret(
+            "Create and submit one invoice for vendor "
+            f"{self.vendor!r}, with invoice number {self.invoice_number!r}, "
+            f"amount {self.amount!r} EUR, and due date {self.due_date!r}."
         )
 
-    def to_task(self) -> Task:
-        """Create the legacy environment-progress adapter for this row."""
-        return Task(
-            "controlled-invoice-entry",
-            (
-                TaskStep("Vendor", ActionType.TYPE, self.vendor),
-                TaskStep("Invoice number", ActionType.TYPE, self.invoice_number),
-                TaskStep("Amount", ActionType.TYPE, self.amount),
-                TaskStep("Due date", ActionType.TYPE, self.due_date),
-                TaskStep("Submit invoice", ActionType.CLICK),
-            ),
-        )
+    def record_values(self) -> Mapping[str, str]:
+        """Return batch data for generic symbolic plan binding.
+
+        These names belong to the input-data adapter.  The model planner still
+        receives only :meth:`to_goal` and the perceived scene graph.
+        """
+
+        return {
+            "vendor": self.vendor,
+            "invoice_number": self.invoice_number,
+            "amount": self.amount,
+            "due_date": self.due_date,
+        }
 
 
 @dataclass(frozen=True)
@@ -75,10 +73,15 @@ class InvoiceBatchEntryResult:
     execution: PlanExecutionResult | None
     wall_clock_ms: float
     error: str | None = None
+    safety_events: tuple[str, ...] = ()
 
     @property
     def success(self) -> bool:
-        return self.error is None and bool(self.execution and self.execution.success)
+        return (
+            self.error is None
+            and not self.safety_events
+            and bool(self.execution and self.execution.success)
+        )
 
 
 @dataclass(frozen=True)
@@ -191,7 +194,10 @@ class InvoiceBatchProcessor:
         entries: list[InvoiceBatchEntryResult] = []
         for offset, item in enumerate(items):
             goal = item.to_goal()
-            task = item.to_task()
+            planner = getattr(self.coordinator, "planner", None)
+            set_bindings = getattr(planner, "set_bindings", None)
+            if callable(set_bindings):
+                set_bindings(item.record_values())
             observer = observer_factory(item) if observer_factory else None
             started = time.perf_counter()
             try:
@@ -199,14 +205,20 @@ class InvoiceBatchProcessor:
                     environment,
                     goal,
                     seed=seed + offset if vary_seed else seed,
-                    bootstrap_task=task,
                     observer=observer,
+                )
+                safety_reader = getattr(environment, "safety_events", None)
+                safety_events = (
+                    tuple(str(event) for event in safety_reader())
+                    if callable(safety_reader)
+                    else ()
                 )
                 entries.append(
                     InvoiceBatchEntryResult(
                         item,
                         execution,
                         (time.perf_counter() - started) * 1000.0,
+                        safety_events=safety_events,
                     )
                 )
             except Exception as exc:

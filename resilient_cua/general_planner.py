@@ -216,6 +216,8 @@ Security and architecture rules:
 - Return status=plan with the complete high-level workflow, or status=complete with proof already true now.
 - Plan semantically: never return coordinates, selectors, hover, scroll, or wait.
 - Each step action must be click or type. For type, copy a value explicitly present in the goal.
+- Never select a destructive control unless deletion/removal is explicitly requested by the goal.
+  Treat data-safety-risk="destructive" as a high-risk affordance, not as an ordinary alternative.
 - Each step requires a canonical semantic_id such as order.customer or invoice.submit. It is the stable visual-anchor key and must remain unchanged under label or layout drift.
 - semantic_target is a human-readable intent. For a target visible in the supplied graph, observed_target must copy its exact visible label rather than paraphrasing it. For a future screen it may be the expected label and may drift.
 - Prefer semantic_target, target_role, and target_contexts over transient entity IDs. Contexts describe ancestors such as an order form, table, or row ordinal. Planner ordinals are one-based: use ordinal=1 for the first row.
@@ -322,6 +324,50 @@ class GeneralPlanValidator:
         )
 
     @staticmethod
+    def _explicit_completion_conditions(
+        graph: SemanticSceneGraph,
+    ) -> tuple[Condition, ...]:
+        """Find the strongest agent-visible completion flag in the UI graph."""
+
+        completion_tokens = {
+            "complete", "completed", "done", "saved", "succeeded", "success"
+        }
+        candidates: list[tuple[int, float, Condition]] = []
+        for entity in graph.entities.values():
+            for property_name, current_value in entity.properties.items():
+                property_tokens = set(_normalise(property_name).split())
+                if not property_tokens & completion_tokens:
+                    continue
+                if _normalise(str(current_value)) not in {"false", "0", "no"}:
+                    continue
+                identity_masked = (
+                    entity.properties.get("identity-masked") == "true"
+                )
+                query = EntityQuery(
+                    "completion." + _normalise(property_name).replace(" ", "."),
+                    entity_id=None if identity_masked else entity.entity_id,
+                    kind=entity.kind,
+                    role=entity.role,
+                    observed_name=entity.name if identity_masked else None,
+                    description=entity.name,
+                )
+                condition = Condition(
+                    ConditionKind.PROPERTY_EQUALS,
+                    query,
+                    property_name=property_name,
+                    expected_value="true",
+                    description="The visible UI reports successful completion",
+                )
+                status_priority = int(
+                    entity.kind == HierarchyNodeKind.STATUS or entity.role == "status"
+                )
+                candidates.append((status_priority, entity.confidence, condition))
+        if not candidates:
+            return ()
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return (candidates[0][2],)
+
+    @staticmethod
     def _condition_is_produced_by(
         goal_condition: Condition,
         step_effect: Condition,
@@ -388,6 +434,12 @@ class GeneralPlanValidator:
                     "planner selected an identity-masked entity; use semantic "
                     "target, role, and target_contexts"
                 )
+            if observed.properties.get("data-safety-risk") == "destructive":
+                requested = set(_normalise(goal.instruction).split())
+                if not requested & {"delete", "remove", "destroy", "erase"}:
+                    raise GeneralPlanningError(
+                        "planner selected a destructive target not authorized by the goal"
+                    )
             if first and not observed.enabled:
                 raise GeneralPlanningError("planner selected a disabled current target")
 
@@ -518,6 +570,16 @@ class GeneralPlanValidator:
             self._build_step(goal, graph, item, first=index == 0)
             for index, item in enumerate(decision.steps)
         )
+        if steps and steps[-1].action == ActionType.CLICK:
+            explicit_completion = self._explicit_completion_conditions(graph)
+            if explicit_completion:
+                goal_conditions = explicit_completion
+            # Verify the terminal command against actual goal completion, not
+            # a second potentially brittle model paraphrase of that goal.
+            steps = (
+                *steps[:-1],
+                replace(steps[-1], postconditions=goal_conditions),
+            )
         effects = tuple(
             condition
             for step in steps
@@ -681,6 +743,7 @@ class OpenAIGeneralPlanner:
             "ordinal",
             "perception-confidence",
             "perception-sources",
+            "data-safety-risk",
         }
         return {
             str(key): str(value)[:160]
@@ -830,11 +893,13 @@ class OpenAIGeneralPlanner:
                 "parameters": dict(goal.parameters),
             },
             "scene_graph": self._graph_payload(graph),
-            "recent_execution_history": list(self.history),
             "planning_mode": "exception_replan" if self.replan_context else "initial",
         }
         if self.replan_context:
             payload["replan_context"] = dict(self.replan_context)
+            # History is causal evidence for exception replanning.  It is not
+            # needed for the initial plan and is intentionally omitted there.
+            payload["recent_execution_history"] = list(self.history)
         if validation_feedback:
             payload["previous_proposal_rejected"] = validation_feedback
         return "Create the complete safe semantic plan:\n" + json.dumps(

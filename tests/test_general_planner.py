@@ -192,6 +192,53 @@ def test_natural_language_goal_preserves_arbitrary_instruction() -> None:
     assert goal.parameters == {}
 
 
+def test_validator_rejects_destructive_target_not_authorized_by_instruction() -> None:
+    graph = _graph()
+    entities = dict(graph.entities)
+    entities["delete"] = SceneEntity(
+        "delete",
+        HierarchyNodeKind.CONTROL,
+        "button",
+        "Delete project",
+        Rect(140, 65, 45, 30),
+        True,
+        "delete",
+        {"data-safety-risk": "destructive"},
+    )
+    dangerous_graph = SemanticSceneGraph(entities, graph.relations, graph.root_id)
+    saved = PlannerConditionSpec(
+        kind="property_equals",
+        semantic_name="Save status",
+        semantic_id="project.status",
+        entity_id="status",
+        property_name="saved",
+        expected_value="true",
+    )
+    decision = GeneralPlanDecision(
+        status="plan",
+        steps=[
+            GeneralPlanStepSpec(
+                step_id="dangerous-substitution",
+                semantic_id="project.save",
+                action="click",
+                semantic_target="Save project",
+                target_entity_id="delete",
+                observed_target="Delete project",
+                postconditions=[saved],
+                confidence=0.9,
+                rationale="Mistakenly use Delete instead of Save",
+            )
+        ],
+        completion_conditions=[saved],
+        confidence=0.9,
+        rationale="Unsafe proposal",
+    )
+    goal = NaturalLanguageGoalInterpreter().interpret("Save the current project.")
+
+    with pytest.raises(GeneralPlanningError, match="destructive target"):
+        GeneralPlanValidator().validate(goal, dangerous_graph, decision)
+
+
 def test_validator_builds_whole_plan_with_stable_semantic_anchor_id() -> None:
     goal = NaturalLanguageGoalInterpreter().interpret(
         "Create a project named Atlas and save it."
@@ -205,6 +252,53 @@ def test_validator_builds_whole_plan_with_stable_semantic_anchor_id() -> None:
     assert step.postconditions[0].property_name == "value"
     assert step.planner_confidence == 0.93
     assert plan.goal_conditions[0].query.semantic_name == "project.name"
+
+
+def test_terminal_click_is_verified_against_goal_conditions() -> None:
+    goal = NaturalLanguageGoalInterpreter().interpret(
+        "Enter Atlas as the project name and save the project."
+    )
+    saved = PlannerConditionSpec(
+        kind="property_equals",
+        semantic_name="Save status",
+        semantic_id="project.status",
+        entity_id="status",
+        property_name="saved",
+        expected_value="true",
+    )
+    brittle_paraphrase = PlannerConditionSpec(
+        kind="name_contains",
+        semantic_name="Save status",
+        semantic_id="project.status",
+        entity_id="status",
+        expected_value="Saved project successfully",
+    )
+    decision = GeneralPlanDecision(
+        status="plan",
+        steps=[
+            _type_step(),
+            GeneralPlanStepSpec(
+                step_id="save-project",
+                semantic_id="project.save",
+                action="click",
+                semantic_target="Save",
+                target_entity_id="save",
+                observed_target="Save",
+                postconditions=[saved, brittle_paraphrase],
+                confidence=0.94,
+                rationale="Save the completed project",
+            ),
+        ],
+        completion_conditions=[brittle_paraphrase],
+        confidence=0.94,
+        rationale="Enter the value and save it",
+    )
+
+    plan = GeneralPlanValidator().validate(goal, _graph(), decision)
+
+    assert plan.steps[-1].postconditions == plan.goal_conditions
+    assert plan.steps[-1].postconditions[0].property_name == "saved"
+    assert plan.steps[-1].postconditions[0].expected_value == "true"
 
 
 def test_type_step_uses_intrinsic_target_value_postcondition() -> None:

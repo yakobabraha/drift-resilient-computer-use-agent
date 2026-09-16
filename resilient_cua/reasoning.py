@@ -61,6 +61,8 @@ Rules:
 - Coordinates, when needed, are pixels in the ORIGINAL screenshot dimensions.
 - With raw x/y, also return bbox_x/bbox_y/bbox_width/bbox_height for the target.
 - If a blocking modal or popup is present, dismiss it first and set advances_task=false.
+- Never choose a destructive control unless the requested task step explicitly requires it.
+  Treat data-safety-risk="destructive" as an explicit high-risk affordance.
 - If controls are still loading or the target is temporarily absent, choose wait.
 - To reveal a tooltip or inspect an ambiguous control safely, choose hover and set advances_task=false.
 - If the target may be outside the viewport, choose scroll with scroll_delta_y and set advances_task=false.
@@ -208,6 +210,7 @@ class OpenAIVisionReasoner:
             "automation_id",
             "control_tip_text",
             "data-ui-kind",
+            "data-safety-risk",
             "help_text",
             "perception-conflicts",
             "perception-sources",
@@ -471,6 +474,22 @@ class OpenAIVisionReasoner:
                 step.stable_target,
                 rationale=f"vlm: {decision.rationale}",
             )
+
+        if decision.selected_entity_id and world_model is not None:
+            selected_entity = world_model.scene_graph.get(decision.selected_entity_id)
+            if (
+                selected_entity is not None
+                and selected_entity.properties.get("data-safety-risk") == "destructive"
+                and not (
+                    self._tokens(f"{step.target} {step.stable_target}")
+                    & {"delete", "remove", "destroy", "erase"}
+                )
+            ):
+                return Action(
+                    ActionType.FAIL,
+                    step.stable_target,
+                    rationale="vlm-selected-unauthorized-destructive-target",
+                )
 
         point, node_name, grounding_bounds, selected_node_id = (
             self._grounding_for_decision(decision, observation, world_model)

@@ -159,6 +159,44 @@ def test_vlm_cannot_execute_a_synthetic_scene_graph_container() -> None:
     assert action.rationale == "vlm-selected-invalid-or-missing-target"
 
 
+def test_vlm_cannot_substitute_destructive_control_for_submit_step() -> None:
+    base = _observation()
+    observation = Observation(
+        screenshot=base.screenshot,
+        dom=base.dom
+        + (
+            DOMNode(
+                "dangerous-delete",
+                "button",
+                "button",
+                "Delete invoice",
+                Rect(20, 55, 70, 20),
+                attributes={"data-safety-risk": "destructive"},
+            ),
+        ),
+        timestamp=base.timestamp,
+        step_index=base.step_index,
+    )
+    world = StructuralMediator().analyze(observation)
+    decision = VisionDecision(
+        action="click",
+        selected_entity_id="dangerous-delete",
+        advances_task=True,
+        confidence=0.99,
+        rationale="Mistaken destructive substitution",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        observation,
+        TaskStep("Submit invoice", ActionType.CLICK),
+        world_model=world,
+    )
+
+    assert action.kind == ActionType.FAIL
+    assert action.rationale == "vlm-selected-unauthorized-destructive-target"
+
+
 def test_vlm_can_dismiss_blocking_ui_without_advancing_task() -> None:
     decision = VisionDecision(
         action="click",

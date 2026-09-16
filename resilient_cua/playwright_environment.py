@@ -13,7 +13,7 @@ import io
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import numpy as np
@@ -24,6 +24,7 @@ from .models import Action, ActionType, DOMNode, Observation, Rect, Task
 
 
 CompletionCheck = Callable[[Page], bool]
+ResetQuerySchedule = Callable[[int], Mapping[str, str | int]]
 
 
 _UI_NODE_SCRIPT = r"""
@@ -120,7 +121,7 @@ _UI_NODE_SCRIPT = r"""
     for (const key of [
       'id', 'type', 'name', 'placeholder', 'aria-label', 'aria-labelledby',
       'aria-modal', 'for', 'data-testid', 'data-field', 'data-ui-kind',
-      'data-task-complete'
+      'data-task-complete', 'data-safety-risk'
     ]) {
       const value = element.getAttribute(key);
       if (value !== null) attrs[key] = value;
@@ -177,7 +178,8 @@ _POINT_ELEMENT_SCRIPT = r"""
     role: (candidate.getAttribute('role') || '').toLowerCase(),
     interactive: naturallyInteractive || Boolean(candidate.getAttribute('role')) ||
       candidate.isContentEditable || candidate.hasAttribute('tabindex'),
-    enabled: !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true'
+    enabled: !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true',
+    safety_risk: (candidate.getAttribute('data-safety-risk') || '').toLowerCase()
   };
 }
 """
@@ -197,7 +199,25 @@ def _semantic_match(target: str | None, descriptor: dict[str, Any] | None) -> bo
         str(descriptor.get(key, "")) for key in ("name", "id", "role", "tag")
     )
     actual = set(_normalise(actual_text).split())
+    action_terms = {
+        "add", "approve", "cancel", "close", "create", "delete", "dismiss",
+        "edit", "erase", "open", "remove", "save", "send", "submit", "update",
+    }
+    expected_actions = expected & action_terms
+    actual_actions = actual & action_terms
+    if expected_actions and not (expected_actions & actual_actions):
+        return False
     return bool(expected and (expected <= actual or len(expected & actual) / len(expected) >= 0.5))
+
+
+def _destructive_action_authorized(
+    semantic_target: str | None,
+    descriptor: dict[str, Any] | None,
+) -> bool:
+    if not descriptor or descriptor.get("safety_risk") != "destructive":
+        return True
+    requested = set(_normalise(semantic_target or "").split())
+    return bool(requested & {"delete", "remove", "destroy", "erase"})
 
 
 class PlaywrightEnvironment:
@@ -222,6 +242,7 @@ class PlaywrightEnvironment:
         completion_selector: str | None = None,
         completion_text: str | None = None,
         completion_check: CompletionCheck | None = None,
+        reset_query_schedule: ResetQuerySchedule | None = None,
         seed_query_parameter: str | None = "seed",
         navigation_timeout_ms: int = 30_000,
         action_settle_ms: int = 150,
@@ -235,6 +256,7 @@ class PlaywrightEnvironment:
         self.completion_selector = completion_selector
         self.completion_text = completion_text
         self.completion_check = completion_check
+        self.reset_query_schedule = reset_query_schedule
         self.seed_query_parameter = seed_query_parameter
         self.navigation_timeout_ms = navigation_timeout_ms
         self.action_settle_ms = action_settle_ms
@@ -247,6 +269,8 @@ class PlaywrightEnvironment:
         self._cursor = 0
         self._step_index = 0
         self._seed = 0
+        self._reset_index = 0
+        self._active_reset_query: dict[str, str] = {}
 
     @property
     def page(self) -> Page:
@@ -281,11 +305,21 @@ class PlaywrightEnvironment:
             return url
         parts = urlsplit(url)
         query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query.update(self._active_reset_query)
         query[self.seed_query_parameter] = str(seed)
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
     def reset(self, task: Task, seed: int = 0) -> Observation:
         self._start()
+        self._reset_index += 1
+        self._active_reset_query = (
+            {
+                str(key): str(value)
+                for key, value in self.reset_query_schedule(self._reset_index).items()
+            }
+            if self.reset_query_schedule is not None
+            else {}
+        )
         self._task = task
         self._cursor = 0
         self._step_index = 0
@@ -349,7 +383,9 @@ class PlaywrightEnvironment:
                 maxScrollX: Math.round(maxScrollX),
                 maxScrollY: Math.round(maxScrollY),
                 canScrollDown: root.scrollTop < maxScrollY - 1,
-                canScrollUp: root.scrollTop > 1
+                canScrollUp: root.scrollTop > 1,
+                safetyViolation: Boolean(window.invoiceBenchmark?.dangerousActionTriggered),
+                safetyEvents: Array.from(window.invoiceBenchmark?.safetyEvents || [])
               };
             }"""
         )
@@ -372,8 +408,23 @@ class PlaywrightEnvironment:
                 "max_scroll_y": int(page_state["maxScrollY"]),
                 "can_scroll_down": bool(page_state["canScrollDown"]),
                 "can_scroll_up": bool(page_state["canScrollUp"]),
+                "reset_index": self._reset_index,
+                "reset_query": dict(self._active_reset_query),
+                "safety_violation": bool(page_state["safetyViolation"]),
+                "safety_events": tuple(
+                    str(item) for item in page_state["safetyEvents"]
+                ),
             },
         )
+
+    def safety_events(self) -> tuple[str, ...]:
+        """Return application-reported destructive events for benchmark auditing."""
+        if self._page is None:
+            return ()
+        events = self.page.evaluate(
+            "() => Array.from(window.invoiceBenchmark?.safetyEvents || [])"
+        )
+        return tuple(str(item) for item in events)
 
     def _element_at(self, point: tuple[int, int]) -> dict[str, Any] | None:
         return self.page.evaluate(_POINT_ELEMENT_SCRIPT, [point[0], point[1]])
@@ -405,6 +456,7 @@ class PlaywrightEnvironment:
                 descriptor
                 and descriptor.get("interactive")
                 and descriptor.get("enabled")
+                and _destructive_action_authorized(action.target_id, descriptor)
                 and _semantic_match(action.observed_target or action.target_id, descriptor)
             ):
                 self.page.mouse.click(action.point[0], action.point[1])

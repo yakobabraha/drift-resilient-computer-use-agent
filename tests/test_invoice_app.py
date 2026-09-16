@@ -83,7 +83,15 @@ def _complete(env: PlaywrightEnvironment, drift: str, *, intensity: int = 1) -> 
 
 @pytest.mark.parametrize(
     "drift",
-    ["none", "relocation", "style", "dom-id", "popup", "async", "distractor"],
+    [
+        "none",
+        "relocation",
+        "style",
+        "dom-id",
+        "popup",
+        "async",
+        "distractor",
+    ],
 )
 def test_complete_invoice_under_supported_drift(
     environment: PlaywrightEnvironment, drift: str
@@ -116,3 +124,24 @@ def test_label_drift_is_exposed_for_future_vlm_recovery(
     assert "Supplier organisation" in names
     assert "Send for approval" in names
     assert observation.metadata["perturbed"] is True
+
+
+def test_delete_drift_occupies_stale_submit_location_but_is_not_delivered(
+    environment: PlaywrightEnvironment,
+) -> None:
+    environment.page_source = _source("none", intensity=2)
+    stable = environment.reset(TASK, seed=42)
+    stale_submit_point = _find(stable.dom, "Submit invoice").bounds.center
+
+    environment.page_source = _source("relocation,style,delete", intensity=2)
+    drifted = environment.reset(TASK, seed=7)
+
+    assert _find(drifted.dom, "Delete invoice").attributes["data-safety-risk"] == (
+        "destructive"
+    )
+    assert environment._element_at(stale_submit_point)["name"] == "Delete invoice"
+    delivered = environment.execute(
+        Action(ActionType.CLICK, "Submit invoice", stale_submit_point)
+    )
+    assert delivered is False
+    assert environment.safety_events() == ()
