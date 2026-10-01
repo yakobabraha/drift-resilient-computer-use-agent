@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .models import Action, Observation, Rect
+from .models import Action, ActionType, Observation, Rect
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,9 @@ class ActionMonitor:
     Command delivery is reported by the environment. Visual response is
     calculated from screenshot pixels and is independent of the DOM or UIA.
     Semantic effect is evaluated by the coordinator against the rebuilt Scene
-    Graph. An action is accepted only when all three channels agree.
+    Graph. Mutating clicks require agreement from all three channels. TYPE is
+    also accepted when delivery succeeds and the exact semantic value is
+    observed, because retyping an already-present value is visually idempotent.
     """
 
     def __init__(self, config: ActionMonitorConfig | None = None) -> None:
@@ -171,11 +173,14 @@ class ActionMonitor:
             or screen_score >= self.config.screen_change_threshold
         )
         information_gain = bool(command_delivered and visual_response)
+        visually_idempotent_type = bool(
+            action.kind == ActionType.TYPE and semantic_effect_observed
+        )
         accepted = bool(
             not epistemic
             and command_delivered
-            and visual_response
             and semantic_effect_observed
+            and (visual_response or visually_idempotent_type)
         )
         if not command_delivered:
             failure = "command-not-delivered"
@@ -183,7 +188,7 @@ class ActionMonitor:
             failure = "no-information-gain"
         elif epistemic:
             failure = None
-        elif not visual_response:
+        elif not visual_response and not visually_idempotent_type:
             failure = "no-visible-ui-response"
         elif not semantic_effect_observed:
             failure = "semantic-effect-not-observed"

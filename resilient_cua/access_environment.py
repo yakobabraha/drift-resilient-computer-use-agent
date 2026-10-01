@@ -233,6 +233,7 @@ class AccessDesktopEnvironment:
         completion_check: AccessCompletionCheck | None = None,
         action_settle_ms: int = 400,
         maximize: bool = True,
+        visual_only: bool = False,
     ) -> None:
         self.source_database = Path(source_database).expanduser().resolve()
         if self.source_database.suffix.casefold() not in {".accdb", ".mdb"}:
@@ -266,6 +267,7 @@ class AccessDesktopEnvironment:
         self.completion_check = completion_check
         self.action_settle_ms = action_settle_ms
         self.maximize = maximize
+        self.visual_only = visual_only
         self._access: Any | None = None
         self._window: Any | None = None
         self._process_id: int | None = None
@@ -531,17 +533,23 @@ class AccessDesktopEnvironment:
     def observe(self) -> Observation:
         screenshot, origin = self._screenshot()
         height, width = screenshot.shape[:2]
-        nodes = list(self._uia_nodes(origin, (width, height)))
-        if self.state_provider is not None:
+        nodes = (
+            []
+            if self.visual_only
+            else list(self._uia_nodes(origin, (width, height)))
+        )
+        if not self.visual_only and self.state_provider is not None:
             nodes.extend(self.state_provider(self.working_database))
         metadata = {
-            "backend": "access-uia",
-            "structural_fast_path": True,
+            "backend": "access-visual-only" if self.visual_only else "access-uia",
+            "structural_fast_path": not self.visual_only,
+            "perception_mode": "visual-only" if self.visual_only else "hybrid",
             "title": self._window.window_text() if self._window is not None else "Access",
             "window_origin": origin,
-            "working_database": str(self.working_database),
             "perturbed": False,
         }
+        if not self.visual_only:
+            metadata["working_database"] = str(self.working_database)
         metadata.update(self._observation_metadata())
         return Observation(
             screenshot=screenshot,
@@ -637,6 +645,12 @@ class AccessDesktopEnvironment:
             return False
         self._window.set_focus()
         try:
+            # Grounding is complete before this actuator boundary. Access
+            # ignores global keyboard injection in some background-launched
+            # Office sessions, so UIA is used only to dispatch input to the
+            # control under the already selected visual coordinate. No UIA
+            # identity, role, value, or hierarchy is returned to the agent in
+            # visual-only mode.
             control = self._control_at_point(action.point) if action.point else None
             if action.kind == ActionType.CLICK:
                 if action.point is None:
@@ -657,6 +671,18 @@ class AccessDesktopEnvironment:
                     pyautogui.write(action.text or "", interval=0.01)
                 if not self._commit_active_record():
                     return False
+                # ``click_input`` leaves the physical pointer over the native
+                # editor. Access then shows ControlTipText during the monitor
+                # screenshot, and a visual-only detector can mistake that
+                # compact overlay for another input. Park the pointer after a
+                # mutating TYPE action; explicit HOVER remains untouched and
+                # can still reveal tooltip information intentionally.
+                try:
+                    pyautogui.moveTo(*self._screen_point((8, 8)))
+                except Exception:
+                    # Pointer cleanup is perceptual stabilization, not part of
+                    # command delivery. ActionMonitor still decides acceptance.
+                    pass
             elif action.kind == ActionType.HOVER:
                 if action.point is None:
                     return False

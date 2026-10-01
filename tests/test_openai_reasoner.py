@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 
 from resilient_cua.models import ActionType, DOMNode, Observation, Rect, TaskStep
 from resilient_cua.reasoning import OpenAIVisionReasoner, VisionDecision
+from resilient_cua.scene_graph import SceneEntity, SceneRelation, SceneRelationType
+from resilient_cua.hierarchy import HierarchyNodeKind
 from resilient_cua.world_model import StructuralMediator
 
 
@@ -86,6 +89,7 @@ def test_vlm_selects_dom_node_and_preserves_exact_task_value() -> None:
     request = client.responses.calls[0]
     assert request["model"] == "test-model"
     assert request["text_format"] is VisionDecision
+    assert request["reasoning"] == {"effort": "low"}
     content = request["input"][1]["content"]
     assert "supplier-field" in content[0]["text"]
     assert "ACME GmbH" not in content[0]["text"]
@@ -137,6 +141,178 @@ def test_vlm_recovery_consumes_compact_scene_graph_and_selects_entity() -> None:
     assert action.grounding_repair.selected_node_id == "supplier-field"
 
 
+def test_vlm_grounds_selected_visual_entity_without_dom_or_uia() -> None:
+    structural_observation = _observation()
+    world = StructuralMediator().analyze(structural_observation)
+    visual_observation = Observation(
+        screenshot=structural_observation.screenshot,
+        dom=(),
+        timestamp=0.0,
+        step_index=0,
+        metadata={"backend": "access-visual-only"},
+    )
+    decision = VisionDecision(
+        action="type",
+        selected_entity_id="supplier-field",
+        observed_name="Supplier organisation",
+        advances_task=True,
+        confidence=0.93,
+        rationale="The visual scene graph identifies the requested field",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        visual_observation,
+        TaskStep("Vendor", ActionType.TYPE, "ACME GmbH"),
+        world_model=world,
+    )
+
+    assert action.kind == ActionType.TYPE
+    assert action.point == (50, 40)
+    assert action.grounding_repair is not None
+    assert action.grounding_repair.bounds == Rect(20, 30, 60, 20)
+
+
+def test_vlm_maps_fused_visual_entity_to_overlapping_structural_action_node() -> None:
+    observation = _observation()
+    original_world = StructuralMediator().analyze(observation)
+    original = original_world.scene_graph.get("supplier-field")
+    assert original is not None
+    fused = replace(
+        original,
+        entity_id="fused-supplier-field",
+        source_id="visual:17",
+        bounds=Rect(19, 29, 62, 22),
+    )
+    graph = replace(
+        original_world.scene_graph,
+        entities={**original_world.scene_graph.entities, fused.entity_id: fused},
+    )
+    world = replace(original_world, scene_graph=graph)
+    decision = VisionDecision(
+        action="type",
+        selected_entity_id=fused.entity_id,
+        observed_name="Supplier organisation",
+        advances_task=True,
+        confidence=0.91,
+        rationale="The fused graph entity matches the requested field",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        observation,
+        TaskStep("Vendor", ActionType.TYPE, "ACME GmbH"),
+        world_model=world,
+    )
+
+    assert action.kind == ActionType.TYPE
+    assert action.point == (50, 40)
+    assert action.grounding_repair is not None
+    assert action.grounding_repair.selected_node_id == "supplier-field"
+
+
+def test_vlm_follows_unambiguous_scene_graph_label_to_actionable_control() -> None:
+    observation = _observation()
+    original_world = StructuralMediator().analyze(observation)
+    label = SceneEntity(
+        entity_id="supplier-label",
+        kind=HierarchyNodeKind.LABEL,
+        role="text",
+        name="Supplier",
+        bounds=Rect(2, 30, 16, 20),
+        enabled=True,
+        source_id="ocr:supplier-label",
+        properties={},
+        confidence=0.88,
+    )
+    graph = replace(
+        original_world.scene_graph,
+        entities={**original_world.scene_graph.entities, label.entity_id: label},
+        relations=original_world.scene_graph.relations
+        + (
+            SceneRelation(
+                label.entity_id,
+                SceneRelationType.LABELS,
+                "supplier-field",
+                0.88,
+                "same-row-label-proximity",
+            ),
+        ),
+    )
+    world = replace(original_world, scene_graph=graph)
+    decision = VisionDecision(
+        action="type",
+        selected_entity_id=label.entity_id,
+        observed_name="Supplier",
+        advances_task=True,
+        confidence=0.90,
+        rationale="The label identifies the requested field",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        observation,
+        TaskStep("Vendor", ActionType.TYPE, "ACME GmbH"),
+        world_model=world,
+    )
+
+    assert action.kind == ActionType.TYPE
+    assert action.point == (50, 40)
+    assert action.grounding_repair is not None
+    assert action.grounding_repair.selected_node_id == "supplier-field"
+
+
+def test_vlm_descends_unambiguous_field_group_to_actionable_control() -> None:
+    observation = _observation()
+    original_world = StructuralMediator().analyze(observation)
+    group = SceneEntity(
+        entity_id="supplier-field-group",
+        kind=HierarchyNodeKind.FIELD_GROUP,
+        role="fieldgroup",
+        name="Supplier field",
+        bounds=Rect(1, 25, 82, 30),
+        enabled=True,
+        source_id=None,
+        properties={"grouping-rule": "same-row-proximity"},
+        confidence=0.90,
+    )
+    graph = replace(
+        original_world.scene_graph,
+        entities={**original_world.scene_graph.entities, group.entity_id: group},
+        relations=original_world.scene_graph.relations
+        + (
+            SceneRelation(
+                group.entity_id,
+                SceneRelationType.CONTAINS,
+                "supplier-field",
+                0.90,
+                "same-row-proximity",
+            ),
+        ),
+    )
+    world = replace(original_world, scene_graph=graph)
+    decision = VisionDecision(
+        action="type",
+        selected_entity_id=group.entity_id,
+        observed_name="Supplier field",
+        advances_task=True,
+        confidence=0.92,
+        rationale="The field group contains the requested input",
+    )
+    reasoner = OpenAIVisionReasoner(client=FakeClient(decision))
+
+    action = reasoner.reason(
+        observation,
+        TaskStep("Vendor", ActionType.TYPE, "ACME GmbH"),
+        world_model=world,
+    )
+
+    assert action.kind == ActionType.TYPE
+    assert action.point == (50, 40)
+    assert action.grounding_repair is not None
+    assert action.grounding_repair.selected_node_id == "supplier-field"
+
+
 def test_vlm_cannot_execute_a_synthetic_scene_graph_container() -> None:
     observation = _observation()
     world = StructuralMediator().analyze(observation)
@@ -156,7 +332,7 @@ def test_vlm_cannot_execute_a_synthetic_scene_graph_container() -> None:
     )
 
     assert action.kind == ActionType.FAIL
-    assert action.rationale == "vlm-selected-invalid-or-missing-target"
+    assert action.rationale.startswith("vlm-selected-invalid-or-missing-target")
 
 
 def test_vlm_cannot_substitute_destructive_control_for_submit_step() -> None:
@@ -303,7 +479,7 @@ def test_invalid_visual_coordinate_becomes_fail_action() -> None:
     )
 
     assert action.kind == ActionType.FAIL
-    assert action.rationale == "vlm-selected-invalid-or-missing-target"
+    assert action.rationale.startswith("vlm-selected-invalid-or-missing-target")
 
 
 def test_missing_parsed_output_becomes_fail_action() -> None:

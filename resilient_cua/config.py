@@ -12,6 +12,11 @@ class AgentConfig:
     require_visual_anchor_for_fast_path: bool = True
     structural_weight: float = 0.35
     visual_weight: float = 0.65
+    # A weak, unrelated OCR/UI candidate is absence of structural evidence,
+    # not evidence against a previously verified visual anchor. Only stronger
+    # candidates participate in multimodal fusion; explicit uncertainty or
+    # conflicts are still retained regardless of this floor.
+    min_structural_fusion_confidence: float = 0.5
     template_search_radius: int = 48
     template_padding: int = 3
     max_steps: int = 30
@@ -26,5 +31,9 @@ class AgentConfig:
             raise ValueError("confidence_threshold must be in [0, 1]")
         if abs(self.structural_weight + self.visual_weight - 1.0) > 1e-9:
             raise ValueError("perception weights must sum to 1")
+        if not 0.0 <= self.min_structural_fusion_confidence <= 1.0:
+            raise ValueError(
+                "min_structural_fusion_confidence must be in [0, 1]"
+            )
         if not 0.0 <= self.anchor_direct_match_threshold <= 1.0:
             raise ValueError("anchor_direct_match_threshold must be in [0, 1]")

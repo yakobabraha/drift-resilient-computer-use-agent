@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
-from resilient_cua.agent import HierarchicalHybridAgent
+from resilient_cua.agent import ActionDecision, HierarchicalHybridAgent
 from resilient_cua.config import AgentConfig
 from resilient_cua.execution import ExecutionCoordinator
 from resilient_cua.invoice_planner import InvoicePlanner
@@ -15,7 +15,7 @@ from resilient_cua.invoice_workflow import (
     INVOICE_TASK,
     make_invoice_environment,
 )
-from resilient_cua.models import Action, ActionType
+from resilient_cua.models import Action, ActionType, GroundingRepair, Rect
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,11 @@ class ScriptedSupervisor:
 
     last_latency_ms = 13.0
 
+    def __init__(self):
+        self.calls = 0
+
     def reason(self, observation, step):
+        self.calls += 1
         popup = next(
             (node for node in observation.dom if node.name == "Dismiss popup"),
             None,
@@ -88,6 +92,36 @@ def _coordinator(*, threshold: float = 0.25, max_steps: int = 20):
         reasoner=ScriptedSupervisor(),
     )
     return ExecutionCoordinator(InvoicePlanner(), controller)
+
+
+def test_monitor_observes_deliberatively_repaired_control_not_query_container() -> None:
+    container = Rect(20, 30, 240, 28)
+    control = Rect(160, 32, 96, 24)
+    action = Action(
+        ActionType.TYPE,
+        "order.lines.product",
+        control.center,
+        text="1",
+        grounding_repair=GroundingRepair(
+            semantic_target="order.lines.product",
+            observed_target="Product ID",
+            bounds=control,
+            confidence=0.94,
+            source="vlm-supervisor",
+        ),
+    )
+    decision = ActionDecision(
+        action=action,
+        confidence=0.4,
+        path="deliberate",
+        latency_ms=10.0,
+        bounds=container,
+        structural_confidence=0.4,
+        visual_anchor_confidence=0.0,
+        grounding_reason="semantic-container",
+    )
+
+    assert ExecutionCoordinator._action_observation_bounds(decision) == control
 
 
 def test_coordinator_executes_and_verifies_each_planned_step() -> None:
@@ -169,8 +203,9 @@ def test_scene_graph_grounding_survives_label_drift() -> None:
 
 def test_popup_invokes_supervisor_without_discarding_stored_plan() -> None:
     environment = _environment("popup")
+    coordinator = _coordinator()
     try:
-        result = _coordinator().run(
+        result = coordinator.run(
             environment,
             INVOICE_GOAL,
             seed=19,
@@ -187,11 +222,14 @@ def test_popup_invokes_supervisor_without_discarding_stored_plan() -> None:
     assert recovery.action_succeeded
     assert not recovery.postconditions_satisfied
     assert not recovery.accepted
+    assert recovery.epistemic_action
+    assert recovery.information_gain_observed
     assert recovery.path == "deliberate"
     assert result.loop_metrics is not None
     assert "vlm-repair-action" in result.loop_metrics.supervisor_operations
     assert result.traces[1].plan_step_id == "enter-vendor"
     assert result.traces[1].accepted
+    assert coordinator.controller.reasoner.calls == 1
     assert result.plans_created == 1
     assert all(trace.plan_revision == 1 for trace in result.traces)
 

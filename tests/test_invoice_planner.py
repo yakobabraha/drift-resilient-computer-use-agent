@@ -5,7 +5,7 @@ import pytest
 from resilient_cua.hierarchy import HierarchyNodeKind
 from resilient_cua.invoice_planner import InvoicePlanner, InvoicePlanningError
 from resilient_cua.models import ActionType, Rect
-from resilient_cua.planning import ConditionKind, Goal
+from resilient_cua.planning import Condition, ConditionKind, EntityQuery, Goal, Plan
 from resilient_cua.scene_graph import (
     SceneEntity,
     SceneRelation,
@@ -21,6 +21,112 @@ VALUES = {
     "due_date": "2026-09-30",
 }
 GOAL = Goal("invoice_saved", VALUES)
+
+
+def test_property_postcondition_uses_only_action_local_visual_evidence() -> None:
+    focus = Rect(160, 40, 100, 24)
+    entities = {
+        "ui-root": _entity(
+            "ui-root", HierarchyNodeKind.SCREEN, "screen", "Unknown form"
+        ),
+        "changed-control": SceneEntity(
+            "changed-control",
+            HierarchyNodeKind.CONTROL,
+            "textbox",
+            "ALFKI",
+            focus,
+            True,
+            "changed-control",
+            {
+                "value": "ALFKI",
+                "active-perception-bounds": "160,40,100,24",
+            },
+        ),
+        "other-control": SceneEntity(
+            "other-control",
+            HierarchyNodeKind.CONTROL,
+            "textbox",
+            "ALFKI",
+            Rect(160, 90, 100, 24),
+            True,
+            "other-control",
+            {
+                "value": "ALFKI",
+                "active-perception-bounds": "160,90,100,24",
+            },
+        ),
+    }
+    graph = SemanticSceneGraph(entities, (), "ui-root")
+    condition = Condition(
+        ConditionKind.PROPERTY_EQUALS,
+        EntityQuery("customer", entity_id="stale-before-action-id"),
+        property_name="value",
+        expected_value="ALFKI",
+    )
+
+    assert not condition.evaluate(graph)
+    assert condition.evaluate(graph, focus_bounds=focus)
+    assert not condition.evaluate(
+        graph,
+        focus_bounds=Rect(160, 140, 100, 24),
+    )
+
+
+def test_action_local_property_postcondition_accepts_localized_number_not_padded_id() -> None:
+    focus = Rect(160, 40, 100, 24)
+    entity = SceneEntity(
+        "formatted-control",
+        HierarchyNodeKind.CONTROL,
+        "textbox",
+        "$18,00",
+        focus,
+        True,
+        "formatted-control",
+        {
+            "value": "$18,00",
+            "active-perception-bounds": "160,40,100,24",
+        },
+    )
+    graph = SemanticSceneGraph(
+        {
+            "ui-root": _entity(
+                "ui-root", HierarchyNodeKind.SCREEN, "screen", "Unknown form"
+            ),
+            entity.entity_id: entity,
+        },
+        (),
+        "ui-root",
+    )
+    stale = EntityQuery("numeric-field", entity_id="stale-before-action-id")
+    formatted_number = Condition(
+        ConditionKind.PROPERTY_EQUALS,
+        stale,
+        property_name="value",
+        expected_value="18",
+    )
+    padded_identifier = Condition(
+        ConditionKind.PROPERTY_EQUALS,
+        stale,
+        property_name="value",
+        expected_value="0018",
+    )
+
+    assert formatted_number.evaluate(graph, focus_bounds=focus)
+    assert not padded_identifier.evaluate(graph, focus_bounds=focus)
+
+
+def test_complete_plan_accepts_only_effects_previously_verified_by_monitor() -> None:
+    graph = _graph()
+    condition = Condition(
+        ConditionKind.PROPERTY_EQUALS,
+        EntityQuery("missing", entity_id="not-in-current-frame"),
+        property_name="value",
+        expected_value="verified earlier",
+    )
+    plan = Plan(GOAL, (), "test-planner", (condition,))
+
+    assert not plan.goal_satisfied(graph)
+    assert plan.goal_satisfied(graph, (condition,))
 
 
 def _entity(

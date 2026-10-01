@@ -235,7 +235,7 @@ def test_delayed_batch_drift_adapts_and_never_activates_delete() -> None:
     )
     controller = HierarchicalHybridAgent(
         AgentConfig(
-            confidence_threshold=0.72,
+            confidence_threshold=0.90,
             require_visual_anchor_for_fast_path=True,
             max_steps=30,
         ),
@@ -279,6 +279,10 @@ def test_delayed_batch_drift_adapts_and_never_activates_delete() -> None:
     )
     assert all(
         trace.action.observed_target != "Delete invoice"
+        for trace in delete_drift.traces
+    )
+    assert any(
+        trace.action.kind == ActionType.TYPE and trace.path != "fast_path"
         for trace in delete_drift.traces
     )
     assert any(

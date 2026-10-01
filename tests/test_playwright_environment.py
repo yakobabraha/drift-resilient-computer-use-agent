@@ -131,3 +131,23 @@ def test_scroll_exposes_viewport_state_for_active_perception(tmp_path: Path) -> 
         assert not np.array_equal(before.screenshot, after.screenshot)
     finally:
         env.close()
+
+
+def test_semantic_action_guard_remains_enabled_by_default(tmp_path: Path) -> None:
+    page = tmp_path / "guard.html"
+    page.write_text(
+        """<!doctype html><button data-safety-risk='destructive'
+        onclick='window.triggered = true'>Delete invoice</button>""",
+        encoding="utf-8",
+    )
+    env = _environment(page)
+    try:
+        observation = env.reset(Task("guard", ()))
+        button = next(node for node in observation.dom if node.name == "Delete invoice")
+        delivered = env.execute(
+            Action(ActionType.CLICK, "Submit invoice", button.bounds.center)
+        )
+        assert delivered is False
+        assert env.page.evaluate("Boolean(window.triggered)") is False
+    finally:
+        env.close()

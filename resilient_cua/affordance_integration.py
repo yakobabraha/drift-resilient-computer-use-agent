@@ -691,11 +691,45 @@ class RapidOCRSensor:
         *,
         engine: object | None = None,
         minimum_confidence: float = 0.5,
+        max_tile_dimension: int = 1024,
+        tile_overlap: int = 96,
+        focus_padding: int = 12,
+        focus_upscale: int = 2,
     ) -> None:
         if not 0.0 <= minimum_confidence <= 1.0:
             raise ValueError("minimum_confidence must be in [0, 1]")
+        if max_tile_dimension < 128:
+            raise ValueError("max_tile_dimension must be at least 128")
+        if not 0 <= tile_overlap < max_tile_dimension:
+            raise ValueError("tile_overlap must be smaller than max_tile_dimension")
+        if focus_padding < 0:
+            raise ValueError("focus_padding must be non-negative")
+        if focus_upscale < 1:
+            raise ValueError("focus_upscale must be at least 1")
         self._engine = engine
         self.minimum_confidence = minimum_confidence
+        self.max_tile_dimension = max_tile_dimension
+        self.tile_overlap = tile_overlap
+        self.focus_padding = focus_padding
+        self.focus_upscale = focus_upscale
+        self._focus_bounds: tuple[Rect, ...] = ()
+        self._runtime_focus_only = False
+
+    def set_focus_bounds(self, bounds: Rect | None) -> None:
+        """Request an additional high-resolution OCR pass over one action ROI."""
+
+        self._focus_bounds = () if bounds is None else (bounds,)
+
+    def set_runtime_fast_path(self, enabled: bool) -> None:
+        """Use only action-local OCR while verified anchors drive System 1.
+
+        The coordinator performs one full-frame refresh at the beginning of a
+        warm screenshot-only episode. Subsequent accepted actions need only a
+        focused value read for ActionMonitor. A confidence drop disables this
+        mode and re-runs full-frame OCR before the supervisor is consulted.
+        """
+
+        self._runtime_focus_only = bool(enabled)
 
     @property
     def available(self) -> bool:
@@ -715,6 +749,237 @@ class RapidOCRSensor:
             ) from error
         self._engine = RapidOCR()
         return self._engine
+
+    @staticmethod
+    def _detect_text(engine: object, image: np.ndarray) -> object:
+        """Run the complete OCR pipeline and restore its mutable mode flags.
+
+        RapidOCR updates detector/recognizer flags on every call. Explicitly
+        enabling the complete pipeline prevents a preceding recognition-only
+        focus pass from silently disabling detection in the next observation.
+        The TypeError fallback keeps small injected test doubles compatible.
+        """
+
+        try:
+            return engine(image, use_det=True, use_cls=True, use_rec=True)  # type: ignore[operator]
+        except TypeError:
+            return engine(image)  # type: ignore[operator]
+
+    def _recognize_focused_field(
+        self,
+        engine: object,
+        screenshot: np.ndarray,
+        bounds: Rect,
+        *,
+        screen_width: int,
+        screen_height: int,
+        focus_index: int,
+    ) -> Percept | None:
+        """Recognize one already-localized field without a text detector.
+
+        A detector commonly suppresses isolated characters such as an Access
+        foreign-key value ``1``. Active perception already supplies the field
+        rectangle, so the recognizer may safely consume that pixel crop
+        directly. No UIA name or value is consulted.
+        """
+
+        field = bounds.clamp(screen_width, screen_height)
+        # Edge grouping can conservatively span two adjacent native rows when
+        # their vertical borders connect. Text entry remains a standard-height
+        # first row. Restrict only the recognition crop (not the grounded
+        # bounds) so adjacent labels are not concatenated with the value.
+        crop_region = field
+        if field.height > 30 and field.width / max(1, field.height) >= 2.0:
+            crop_region = Rect(field.x, field.y, field.width, 26).clamp(
+                screen_width,
+                screen_height,
+            )
+        inset_x = min(3, max(0, (crop_region.width - 1) // 4))
+        inset_y = min(3, max(0, (crop_region.height - 1) // 4))
+        interior = Rect(
+            crop_region.x + inset_x,
+            crop_region.y + inset_y,
+            max(1, crop_region.width - 2 * inset_x),
+            max(1, crop_region.height - 2 * inset_y),
+        ).clamp(screen_width, screen_height)
+        crop = screenshot[
+            interior.y : interior.y + interior.height,
+            interior.x : interior.x + interior.width,
+        ]
+        if crop.size == 0:
+            return None
+        # Recognition models resize the complete crop to a fixed height. A
+        # single right-aligned digit inside a wide Access field can therefore
+        # shrink below one model pixel. Tighten around dark foreground ink;
+        # the field rectangle itself remains the emitted grounding bounds.
+        # Work on a private copy because a blinking native edit caret is UI
+        # chrome, not part of the field value.  In Access it is commonly a
+        # one- or two-pixel vertical component spanning almost the complete
+        # interior.  Leaving it in the crop can make an empty detector result
+        # alternate with a false digit ``1`` as the caret blinks.
+        crop = crop.copy()
+        gray = crop.astype(np.float32)
+        if gray.ndim == 3:
+            gray = gray.mean(axis=2)
+        background = float(np.median(gray))
+        dark_mask = gray < background - 25.0
+        narrow_one = False
+        selection_normalized = False
+        selection_components = []
+        components = EdgeBasedUIObjectDetector._components(dark_mask)
+        if components:
+            # A focused native editor commonly leaves freshly typed text
+            # selected: light glyphs on a dark, full-height selection block.
+            # Treating that block as ordinary dark ink makes every one-digit
+            # value look like a narrow ``1``. Detect the border-to-border
+            # component and restore conventional dark-on-light polarity before
+            # recognition. This is based only on pixels inside the acted-on ROI.
+            for left, top, right, bottom, count in components:
+                component_width = right - left
+                component_height = bottom - top
+                component_area = max(1, component_width * component_height)
+                fill_ratio = count / component_area
+                if (
+                    component_width >= 3
+                    and component_height >= max(8, int(gray.shape[0] * 0.75))
+                    and top <= 1
+                    and bottom >= gray.shape[0] - 1
+                    # A native selection is a mostly filled dark rectangle.
+                    # A glyph touching a thin caret can have the same bounding
+                    # box but remains sparse and must not be polarity-inverted.
+                    and fill_ratio >= 0.70
+                ):
+                    selection_components.append(
+                        (component_width * component_height, count, left, top, right, bottom)
+                    )
+        if not selection_components:
+            # Locate full-height thin column runs as well as isolated
+            # components. A caret can touch the final glyph and become part of
+            # the same connected component; column coverage still separates
+            # that UI chrome from a normal character.
+            column_coverage = dark_mask.sum(axis=0)
+            caret_columns = np.flatnonzero(
+                column_coverage >= max(8, int(gray.shape[0] * 0.80))
+            )
+            if caret_columns.size:
+                run_start = int(caret_columns[0])
+                previous = run_start
+                runs: list[tuple[int, int]] = []
+                for raw_column in caret_columns[1:]:
+                    column = int(raw_column)
+                    if column != previous + 1:
+                        runs.append((run_start, previous + 1))
+                        run_start = column
+                    previous = column
+                runs.append((run_start, previous + 1))
+                fill = int(round(background))
+                for left, right in runs:
+                    if right - left <= 3:
+                        crop[:, left:right] = fill
+            # Suppress an isolated, border-to-border thin component too. A
+            # real glyph ``1`` is short relative to the complete edit-control
+            # interior and therefore does not meet these caret constraints.
+            for left, top, right, bottom, _count in components:
+                component_width = right - left
+                component_height = bottom - top
+                if (
+                    component_width <= 3
+                    and component_height >= max(8, int(gray.shape[0] * 0.80))
+                    and top <= 1
+                    and bottom >= gray.shape[0] - 1
+                ):
+                    fill = int(round(background))
+                    crop[top:bottom, left:right] = fill
+            gray = crop.astype(np.float32)
+            if gray.ndim == 3:
+                gray = gray.mean(axis=2)
+            background = float(np.median(gray))
+        ink_y, ink_x = np.nonzero(gray < background - 25.0)
+        if selection_components:
+            _area, _count, left, top, right, bottom = max(selection_components)
+            crop = 255 - crop[top:bottom, left:right]
+            crop = np.pad(
+                crop,
+                ((2, 2), (2, 2), (0, 0)) if crop.ndim == 3 else ((2, 2), (2, 2)),
+                mode="constant",
+                constant_values=255,
+            )
+            selection_normalized = True
+        elif ink_x.size and ink_y.size:
+            glyph_width = int(ink_x.max()) - int(ink_x.min()) + 1
+            glyph_height = int(ink_y.max()) - int(ink_y.min()) + 1
+            narrow_one = (
+                glyph_height >= 8
+                and glyph_width / max(1, glyph_height) <= 0.45
+            )
+            pad = 2
+            left = max(0, int(ink_x.min()) - pad)
+            right = min(crop.shape[1], int(ink_x.max()) + pad + 1)
+            top = max(0, int(ink_y.min()) - pad)
+            bottom = min(crop.shape[0], int(ink_y.max()) + pad + 1)
+            if right > left and bottom > top:
+                crop = crop[top:bottom, left:right]
+        scale = self.focus_upscale
+        enlarged = (
+            np.repeat(np.repeat(crop, scale, axis=0), scale, axis=1)
+            if scale > 1
+            else crop
+        )
+        model_input = enlarged[:, :, ::-1] if enlarged.ndim == 3 else enlarged
+        try:
+            result = engine(  # type: ignore[operator]
+                model_input,
+                use_det=False,
+                use_cls=False,
+                use_rec=True,
+            )
+        except TypeError:
+            # An injected engine that cannot select recognition-only mode does
+            # not provide trustworthy fallback evidence.
+            return None
+        texts = getattr(result, "txts", None)
+        scores = getattr(result, "scores", None)
+        if texts is None or scores is None:
+            return None
+        candidates: list[tuple[float, str]] = []
+        for text, raw_confidence in zip(texts, scores):
+            try:
+                confidence = float(raw_confidence)
+            except (TypeError, ValueError):
+                continue
+            normalized = str(text).strip()
+            if normalized and confidence >= self.minimum_confidence:
+                candidates.append((confidence, normalized))
+        if narrow_one and not any(text == "1" for _score, text in candidates):
+            # PP-OCR occasionally maps a 5x15 px Latin digit ``1`` to a
+            # non-Latin glyph. Use a conservative shape correction only when
+            # every accepted OCR alternative is non-ASCII (or none exists).
+            if not candidates or all(not text.isascii() for _score, text in candidates):
+                candidates.append((0.72, "1"))
+        if not candidates:
+            return None
+        confidence, text = max(candidates)
+        focus_value = ",".join(
+            str(value)
+            for value in (bounds.x, bounds.y, bounds.width, bounds.height)
+        )
+        return Percept(
+            percept_id=f"rapidocr:focus-recognition:{focus_index}",
+            modality=self.modality,
+            bounds=field,
+            confidence=max(0.0, min(1.0, confidence)),
+            source=self.name,
+            role="text",
+            text=text,
+            attributes={
+                "active-perception-bounds": focus_value,
+                "recognition-mode": (
+                    "focused-field-selection-normalized"
+                    if selection_normalized
+                    else "focused-field"
+                ),
+            },
+        )
 
     @classmethod
     def parse_result(
@@ -768,27 +1033,187 @@ class RapidOCRSensor:
                 "RapidOCR requires: pip install -e .[perception]"
             )
         screenshot = observation.screenshot.astype("uint8")
-        # RapidOCR follows OpenCV's BGR convention for ndarray input.
-        model_input = screenshot[:, :, ::-1] if screenshot.ndim == 3 else screenshot
-        result = self._get_engine()(model_input)
         height, width = screenshot.shape[:2]
-        return self.parse_result(
-            result,
-            width=width,
-            height=height,
-            minimum_confidence=self.minimum_confidence,
+        detected: list[Percept] = []
+        engine = self._get_engine()
+        if not self._runtime_focus_only:
+            if max(width, height) <= self.max_tile_dimension:
+                windows = ((0, 0, width, height),)
+            else:
+                # Tile only the longest axis. Desktop screenshots are normally
+                # landscape, so this preserves native text height while requiring
+                # only two OCR passes for a 1920 px Access window.
+                length = width if width >= height else height
+                usable = self.max_tile_dimension - self.tile_overlap
+                count = max(2, math.ceil((length - self.tile_overlap) / usable))
+                last = max(0, length - self.max_tile_dimension)
+                starts = tuple(
+                    sorted(
+                        {
+                            int(round(index * last / max(1, count - 1)))
+                            for index in range(count)
+                        }
+                    )
+                )
+                windows = tuple(
+                    (
+                        start if width >= height else 0,
+                        0 if width >= height else start,
+                        min(self.max_tile_dimension, width)
+                        if width >= height
+                        else width,
+                        height
+                        if width >= height
+                        else min(self.max_tile_dimension, height),
+                    )
+                    for start in starts
+                )
+
+            for tile_index, (left, top, tile_width, tile_height) in enumerate(windows):
+                tile = screenshot[top : top + tile_height, left : left + tile_width]
+                # RapidOCR follows OpenCV's BGR convention for ndarray input.
+                model_input = tile[:, :, ::-1] if tile.ndim == 3 else tile
+                result = self._detect_text(engine, model_input)
+                for percept in self.parse_result(
+                    result,
+                    width=tile_width,
+                    height=tile_height,
+                    minimum_confidence=self.minimum_confidence,
+                ):
+                    detected.append(
+                        Percept(
+                            percept_id=f"rapidocr:{tile_index}:{percept.percept_id}",
+                            modality=percept.modality,
+                            bounds=Rect(
+                                percept.bounds.x + left,
+                                percept.bounds.y + top,
+                                percept.bounds.width,
+                                percept.bounds.height,
+                            ),
+                            confidence=percept.confidence,
+                            source=percept.source,
+                            role=percept.role,
+                            text=percept.text,
+                        )
+                    )
+
+        for focus_index, bounds in enumerate(self._focus_bounds):
+            expanded = Rect(
+                bounds.x - self.focus_padding,
+                bounds.y - self.focus_padding,
+                bounds.width + 2 * self.focus_padding,
+                bounds.height + 2 * self.focus_padding,
+            ).clamp(width, height)
+            if expanded.width <= 0 or expanded.height <= 0:
+                continue
+            # The cold/structural pass uses the padded detector because it may
+            # need to discover labels around the control.  Once a verified
+            # anchor has localized a warm action, running that detector again
+            # is both redundant and expensive; direct field recognition below
+            # is sufficient for the ActionMonitor's semantic postcondition.
+            if not self._runtime_focus_only:
+                crop = screenshot[
+                    expanded.y : expanded.y + expanded.height,
+                    expanded.x : expanded.x + expanded.width,
+                ]
+                scale = self.focus_upscale
+                enlarged = (
+                    np.repeat(np.repeat(crop, scale, axis=0), scale, axis=1)
+                    if scale > 1
+                    else crop
+                )
+                model_input = (
+                    enlarged[:, :, ::-1] if enlarged.ndim == 3 else enlarged
+                )
+                result = self._detect_text(engine, model_input)
+                focused_percepts = self.parse_result(
+                    result,
+                    width=expanded.width * scale,
+                    height=expanded.height * scale,
+                    minimum_confidence=self.minimum_confidence,
+                )
+                for percept in focused_percepts:
+                    local = percept.bounds
+                    detected.append(
+                        Percept(
+                            percept_id=f"rapidocr:focus:{focus_index}:{percept.percept_id}",
+                            modality=percept.modality,
+                            bounds=Rect(
+                                expanded.x + int(round(local.x / scale)),
+                                expanded.y + int(round(local.y / scale)),
+                                max(1, int(round(local.width / scale))),
+                                max(1, int(round(local.height / scale))),
+                            ),
+                            confidence=percept.confidence,
+                            source=percept.source,
+                            role=percept.role,
+                            text=percept.text,
+                            attributes={
+                                "active-perception-bounds": ",".join(
+                                    str(value)
+                                    for value in (
+                                        bounds.x,
+                                        bounds.y,
+                                        bounds.width,
+                                        bounds.height,
+                                    )
+                                )
+                            },
+                        )
+                    )
+            # Detection and recognition are complementary. Run direct
+            # recognition even if the detector found another string in the
+            # padded crop (for example a neighbouring label); semantic
+            # verification below still requires the expected field value.
+            recognized = self._recognize_focused_field(
+                engine,
+                screenshot,
+                bounds,
+                screen_width=width,
+                screen_height=height,
+                focus_index=focus_index,
+            )
+            if recognized is not None:
+                detected.append(recognized)
+
+        merged: list[Percept] = []
+        for candidate in sorted(
+            detected,
+            key=lambda item: (
+                -int("active-perception-bounds" in item.attributes),
+                -item.confidence,
+                item.bounds.y,
+                item.bounds.x,
+            ),
+        ):
+            duplicate = next(
+                (
+                    existing
+                    for existing in merged
+                    if _normalise(existing.text) == _normalise(candidate.text)
+                    and _geometric_score(existing.bounds, candidate.bounds) >= 0.55
+                ),
+                None,
+            )
+            if duplicate is None:
+                merged.append(candidate)
+        return tuple(
+            sorted(merged, key=lambda item: (item.bounds.y, item.bounds.x, item.text))
         )
 
 
 def build_hybrid_sensor_suite(
     *,
     structural_only: bool = False,
+    visual_only: bool = False,
     ui_detector: str = "edge",
     ocr_backend: str = "rapidocr",
     omniparser_endpoint: str = "",
 ) -> tuple[PerceptionSensor, ...]:
     """Build independent structural, screenshot-object, and OCR streams."""
 
+    if structural_only and visual_only:
+        raise ValueError("structural_only and visual_only are mutually exclusive")
     structural = StructuralPerceptionSensor()
     if structural_only:
         return (structural,)
@@ -821,7 +1246,7 @@ def build_hybrid_sensor_suite(
         raise SensorUnavailable(
             f"The requested OCR backend {ocr_backend!r} is unavailable; {install_hint}"
         )
-    return (structural, visual, ocr)
+    return (visual, ocr) if visual_only else (structural, visual, ocr)
 
 
 class HybridAffordanceIntegrator:
@@ -884,9 +1309,23 @@ class HybridAffordanceIntegrator:
         if enabled == self.runtime_structural_fast_path:
             return
         self.runtime_structural_fast_path = enabled
+        for sensor in self.sensors:
+            setter = getattr(sensor, "set_runtime_fast_path", None)
+            if callable(setter):
+                setter(enabled)
         # The same immutable observation may need to be re-analysed with the
         # full sensor ensemble after a cache miss. Do not return a result made
         # under the previous schedule.
+        self._cached_observation = None
+        self._cached_result = None
+
+    def set_focus_bounds(self, bounds: Rect | None) -> None:
+        """Route an action region to sensors that support active perception."""
+
+        for sensor in self.sensors:
+            setter = getattr(sensor, "set_focus_bounds", None)
+            if callable(setter):
+                setter(bounds)
         self._cached_observation = None
         self._cached_result = None
 
@@ -986,6 +1425,12 @@ class HybridAffordanceIntegrator:
         role = (structural.role if structural else (visual.role if visual else "text")) or "generic"
         if structural is None and visual is not None and visual.role == "input-frame":
             role = "textbox"
+            # A coarse visual rectangle can contain both the label on its
+            # left and the entered value on its right. Keep the leftmost OCR
+            # line as the stable semantic name; the rightmost line is exposed
+            # separately as the observable value below.
+            if len(texts) > 1:
+                name = min(texts, key=lambda item: item.bounds.center[0]).text
         if structural is None and visual is not None and texts and _normalise(role) == "control":
             # A closed UI-object region independently containing OCR text is
             # the minimum evidence required for a visual-only button proposal.
@@ -1033,8 +1478,49 @@ class HybridAffordanceIntegrator:
             confidence *= 0.6
 
         attributes = dict(structural.attributes) if structural else {}
+        focused_texts = [
+            item
+            for item in texts
+            if item.attributes.get("active-perception-bounds")
+        ]
+        if focused_texts:
+            # Preserve action-local provenance for ActionMonitor. The value
+            # may fuse with a slightly changed inner/outer frame after typing;
+            # the original acted-on region lets semantic verification
+            # correlate those overlapping scene entities safely.
+            attributes["active-perception-bounds"] = focused_texts[0].attributes[
+                "active-perception-bounds"
+            ]
+            modes = tuple(
+                dict.fromkeys(
+                    item.attributes.get("recognition-mode", "")
+                    for item in focused_texts
+                    if item.attributes.get("recognition-mode")
+                )
+            )
+            if modes:
+                attributes["recognition-modes"] = json.dumps(modes)
         if observed_text:
             attributes["observed-text"] = observed_text
+            # With no DOM/UIA stream, OCR text geometrically contained by an
+            # independently detected input frame is the observable field
+            # value. This lets ActionMonitor verify TYPE postconditions
+            # without a hidden accessibility oracle.
+            if structural is None and role == "textbox" and visual is not None:
+                attributes["value"] = max(
+                    texts,
+                    key=lambda item: item.bounds.center[0],
+                ).text
+                # OCR can yield several plausible readings within a native
+                # field (entered value, lookup-column caption, adornment).
+                # Preserve that uncertainty instead of collapsing it before
+                # the semantic postcondition layer can evaluate it.
+                value_candidates = tuple(
+                    dict.fromkeys(
+                        item.text.strip() for item in texts if item.text.strip()
+                    )
+                )
+                attributes["value-candidates"] = json.dumps(value_candidates)
         sources = tuple(sorted({item.source for item in group}))
         source_ids = tuple(
             sorted(
@@ -1069,6 +1555,51 @@ class HybridAffordanceIntegrator:
         used_visual: set[int] = set()
         used_text: set[int] = set()
 
+        def focus_bounds(percept: Percept) -> Rect | None:
+            raw = percept.attributes.get("active-perception-bounds", "")
+            try:
+                values = tuple(int(item) for item in raw.split(","))
+            except ValueError:
+                return None
+            return Rect(*values) if len(values) == 4 else None
+
+        def is_independent_text_container(
+            visual_percept: Percept,
+            text_percept: Percept,
+        ) -> bool:
+            if focus_bounds(text_percept) is not None:
+                return True
+            if visual_percept.role not in {"control", "input-frame"}:
+                return True
+            # Edge components that merely trace OCR glyphs are not independent
+            # button evidence. A real bordered control has visible padding
+            # around its text; otherwise retain the OCR item as a hierarchy
+            # label so it can participate in LABELS relations.
+            return (
+                visual_percept.bounds.width >= text_percept.bounds.width + 8
+                and visual_percept.bounds.height >= text_percept.bounds.height + 6
+            )
+
+        def is_compact_text_overlay(visual_percept: Percept) -> bool:
+            """Detect tooltip/glyph borders that must remain text, not inputs.
+
+            Native tooltips are commonly a thin rectangle almost exactly the
+            size of their OCR text. They can appear over a real editor after
+            pointer hover. An actual input frame has independent padding (or
+            no text at all); a compact overlay does not.
+            """
+            return any(
+                focus_bounds(candidate) is None
+                and _geometric_score(candidate.bounds, visual_percept.bounds)
+                >= self.geometric_threshold
+                and not is_independent_text_container(
+                    visual_percept,
+                    candidate,
+                )
+                for index, candidate in enumerate(text)
+                if index not in used_text
+            )
+
         for visual_index, percept in enumerate(visual):
             group_index, score = self._best_geometry(percept, structural)
             if group_index is not None and score >= self.geometric_threshold:
@@ -1081,6 +1612,30 @@ class HybridAffordanceIntegrator:
                 groups[group_index].append(percept)
                 used_text.add(text_index)
 
+        # Bind active-perception OCR globally before the ordinary visual loop.
+        # The exact border may change after typing, so require strong overlap
+        # with the acted-on region but do not require an identical rectangle.
+        for text_index, candidate in enumerate(text):
+            focused = focus_bounds(candidate)
+            if text_index in used_text or focused is None:
+                continue
+            eligible = [
+                (index, percept)
+                for index, percept in enumerate(visual)
+                if index not in used_visual and percept.role == "input-frame"
+            ]
+            if not eligible:
+                continue
+            visual_index, visual_percept = max(
+                eligible,
+                key=lambda item: _geometric_score(focused, item[1].bounds),
+            )
+            if _geometric_score(focused, visual_percept.bounds) < 0.75:
+                continue
+            groups.append([visual_percept, candidate])
+            used_visual.add(visual_index)
+            used_text.add(text_index)
+
         # Generic visual-only objects still require independent OCR evidence.
         # A closed, low-interior-density input frame is admitted as an uncertain
         # textbox candidate so hierarchy-level label/context evidence can verify
@@ -1092,11 +1647,31 @@ class HybridAffordanceIntegrator:
                 (index, candidate)
                 for index, candidate in enumerate(text)
                 if index not in used_text
-                and _geometric_score(candidate.bounds, visual_percept.bounds)
-                >= self.geometric_threshold
+                and is_independent_text_container(visual_percept, candidate)
+                and (
+                    (
+                        focus_bounds(candidate) is not None
+                        and _geometric_score(
+                            focus_bounds(candidate),
+                            visual_percept.bounds,
+                        )
+                        >= 0.90
+                    )
+                    or (
+                        focus_bounds(candidate) is None
+                        and _geometric_score(
+                            candidate.bounds,
+                            visual_percept.bounds,
+                        )
+                        >= self.geometric_threshold
+                    )
+                )
             ]
             if not matches:
-                if visual_percept.role == "input-frame":
+                if (
+                    visual_percept.role == "input-frame"
+                    and not is_compact_text_overlay(visual_percept)
+                ):
                     groups.append([visual_percept])
                     used_visual.add(visual_index)
                 continue

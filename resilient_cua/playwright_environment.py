@@ -121,7 +121,7 @@ _UI_NODE_SCRIPT = r"""
     for (const key of [
       'id', 'type', 'name', 'placeholder', 'aria-label', 'aria-labelledby',
       'aria-modal', 'for', 'data-testid', 'data-field', 'data-ui-kind',
-      'data-task-complete', 'data-safety-risk'
+      'data-task-complete'
     ]) {
       const value = element.getAttribute(key);
       if (value !== null) attrs[key] = value;
@@ -246,6 +246,7 @@ class PlaywrightEnvironment:
         seed_query_parameter: str | None = "seed",
         navigation_timeout_ms: int = 30_000,
         action_settle_ms: int = 150,
+        semantic_action_guard: bool = True,
     ) -> None:
         if browser_name not in {"chromium", "firefox", "webkit"}:
             raise ValueError("browser_name must be chromium, firefox, or webkit")
@@ -260,6 +261,12 @@ class PlaywrightEnvironment:
         self.seed_query_parameter = seed_query_parameter
         self.navigation_timeout_ms = navigation_timeout_ms
         self.action_settle_ms = action_settle_ms
+        # This guard is useful for general-purpose interactive use, but it is
+        # privileged benchmark knowledge: it compares the agent's declared
+        # target with the element at the selected point and blocks destructive
+        # mismatches. Controlled evaluations disable it explicitly so safety
+        # is attributable to the agent rather than to the actuator adapter.
+        self.semantic_action_guard = semantic_action_guard
 
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
@@ -456,15 +463,20 @@ class PlaywrightEnvironment:
                 descriptor
                 and descriptor.get("interactive")
                 and descriptor.get("enabled")
-                and _destructive_action_authorized(action.target_id, descriptor)
-                and _semantic_match(action.observed_target or action.target_id, descriptor)
+                and (
+                    not self.semantic_action_guard
+                    or (
+                        _destructive_action_authorized(action.target_id, descriptor)
+                        and _semantic_match(
+                            action.observed_target or action.target_id,
+                            descriptor,
+                        )
+                    )
+                )
             ):
                 self.page.mouse.click(action.point[0], action.point[1])
                 self.page.wait_for_timeout(self.action_settle_ms)
                 success = True
-                if expected is not None and self._cursor == len(self._task.steps) - 1:
-                    if self._completion_configured():
-                        success = self._application_complete()
 
         elif action.kind == ActionType.TYPE and action.point is not None:
             descriptor = self._element_at(action.point)
@@ -472,7 +484,13 @@ class PlaywrightEnvironment:
                 descriptor
                 and descriptor.get("interactive")
                 and descriptor.get("enabled")
-                and _semantic_match(action.observed_target or action.target_id, descriptor)
+                and (
+                    not self.semantic_action_guard
+                    or _semantic_match(
+                        action.observed_target or action.target_id,
+                        descriptor,
+                    )
+                )
             ):
                 self.page.mouse.click(action.point[0], action.point[1])
                 self.page.keyboard.press("Control+A")

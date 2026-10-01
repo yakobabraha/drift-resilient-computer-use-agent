@@ -20,6 +20,7 @@ from resilient_cua.config import AgentConfig
 from resilient_cua.hierarchy import HierarchyNodeKind
 from resilient_cua.models import DOMNode, Observation, Rect
 from resilient_cua.perception import AnchorCache, DOMTransducer, HybridPerception
+from resilient_cua.planning import EntityQuery
 from resilient_cua.world_model import StructuralMediator
 
 
@@ -186,6 +187,148 @@ def test_semantic_conflict_downgrades_confidence_and_marks_uncertain() -> None:
     assert target.uncertain
     assert target.conflicts == ("text-disagreement",)
     assert target.confidence < config.confidence_threshold
+
+
+def test_verified_anchor_ignores_weak_unmatched_structural_candidate() -> None:
+    image = np.full((100, 220, 3), 255, dtype=np.uint8)
+    anchor_bounds = Rect(120, 30, 70, 24)
+    image[30:54, 120:190] = 170
+    image[37:47, 150:158] = 20
+    observation = _observation(screenshot=image)
+    weak = _StaticSensor(
+        "weak-ocr-ui",
+        PerceptModality.STRUCTURAL,
+        (
+            _percept(
+                "unrelated-input",
+                PerceptModality.STRUCTURAL,
+                Rect(15, 65, 80, 24),
+                source="weak-ocr-ui",
+                role="textbox",
+                text="Unrelated field",
+            ),
+        ),
+    )
+    config = AgentConfig(confidence_threshold=0.9)
+    cache = AnchorCache(config)
+    assert cache.learn("order.customer", image, anchor_bounds) is not None
+    perception = HybridPerception(
+        DOMTransducer(),
+        cache,
+        config,
+        HybridAffordanceIntegrator((weak,)),
+    )
+
+    target = perception.resolve(observation, "order.customer")
+
+    assert target.reason == "visual-only"
+    assert target.bounds == anchor_bounds
+    assert target.visual_confidence == 1.0
+    assert target.confidence == 1.0
+
+
+def test_strong_structural_disagreement_still_vetoes_verified_anchor() -> None:
+    image = np.full((100, 240, 3), 255, dtype=np.uint8)
+    anchor_bounds = Rect(145, 30, 70, 24)
+    image[30:54, 145:215] = 170
+    image[37:47, 175:183] = 20
+    observation = _observation(screenshot=image)
+    strong = _StaticSensor(
+        "semantic-structure",
+        PerceptModality.STRUCTURAL,
+        (
+            _percept(
+                "order.customer",
+                PerceptModality.STRUCTURAL,
+                Rect(10, 30, 70, 24),
+                source="semantic-structure",
+                role="textbox",
+                text="order.customer",
+            ),
+        ),
+    )
+    config = AgentConfig(confidence_threshold=0.9)
+    cache = AnchorCache(config)
+    assert cache.learn("order.customer", image, anchor_bounds) is not None
+    perception = HybridPerception(
+        DOMTransducer(),
+        cache,
+        config,
+        HybridAffordanceIntegrator((strong,)),
+    )
+
+    target = perception.resolve(observation, "order.customer")
+
+    assert target.reason == "visual-structural-fusion"
+    assert target.confidence < config.confidence_threshold
+
+
+def test_aligned_conservative_graph_evidence_does_not_lower_verified_anchor() -> None:
+    image = np.full((100, 220, 3), 255, dtype=np.uint8)
+    anchor_bounds = Rect(120, 30, 70, 24)
+    image[30:54, 120:190] = 170
+    image[37:47, 150:158] = 20
+    observation = _observation(screenshot=image)
+    config = AgentConfig(confidence_threshold=0.9)
+    cache = AnchorCache(config)
+    assert cache.learn("order.customer", image, anchor_bounds) is not None
+    perception = HybridPerception(
+        DOMTransducer(),
+        cache,
+        config,
+        HybridAffordanceIntegrator(
+            (_StaticSensor("empty", PerceptModality.TEXT, ()),)
+        ),
+    )
+
+    target = perception.resolve(
+        observation,
+        "order.customer",
+        observed_target="Customer ID",
+        semantic_confidence=0.8,
+        semantic_bounds=anchor_bounds,
+        semantic_perception_confidence=0.8,
+        semantic_role="textbox",
+    )
+
+    assert target.reason == "visual-structural-fusion"
+    assert abs(target.structural_confidence - 0.64) < 1e-9
+    assert target.visual_confidence == 1.0
+    assert target.confidence == 1.0
+
+
+def test_containing_field_group_does_not_veto_verified_input_anchor() -> None:
+    image = np.full((100, 240, 3), 255, dtype=np.uint8)
+    anchor_bounds = Rect(130, 32, 70, 24)
+    image[32:56, 130:200] = 170
+    image[39:49, 160:168] = 20
+    observation = _observation(screenshot=image)
+    config = AgentConfig(confidence_threshold=0.9)
+    cache = AnchorCache(config)
+    assert cache.learn("order.customer", image, anchor_bounds) is not None
+    perception = HybridPerception(
+        DOMTransducer(),
+        cache,
+        config,
+        HybridAffordanceIntegrator(
+            (_StaticSensor("empty", PerceptModality.TEXT, ()),)
+        ),
+    )
+
+    target = perception.resolve(
+        observation,
+        "order.customer",
+        observed_target="Customer ID",
+        semantic_confidence=0.8,
+        # Visual Hierarchy Synthesis represents label + input as one group.
+        semantic_bounds=Rect(70, 20, 140, 48),
+        semantic_perception_confidence=0.8,
+        semantic_role="field-group",
+    )
+
+    assert target.reason == "visual-structural-fusion"
+    assert target.bounds == anchor_bounds
+    assert target.confidence == 1.0
 
 
 def test_visual_object_requires_text_verification_without_structure() -> None:
@@ -488,6 +631,463 @@ def test_rapidocr_sensor_converts_neural_line_boxes_to_text_percepts() -> None:
     assert percepts[0].confidence == 0.94
 
 
+def test_rapidocr_tiles_long_screenshot_and_restores_global_coordinates() -> None:
+    class FakeRapidOCR:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, _image: np.ndarray) -> SimpleNamespace:
+            self.calls += 1
+            text = "LEFT" if self.calls == 1 else "RIGHT"
+            return SimpleNamespace(
+                boxes=np.asarray(
+                    [[[10, 20], [50, 20], [50, 35], [10, 35]]],
+                    dtype=np.float32,
+                ),
+                txts=(text,),
+                scores=(0.95,),
+            )
+
+    engine = FakeRapidOCR()
+    sensor = RapidOCRSensor(
+        engine=engine,
+        max_tile_dimension=200,
+        tile_overlap=20,
+    )
+    observation = _observation(
+        screenshot=np.full((100, 300, 3), 255, dtype=np.uint8)
+    )
+
+    percepts = sensor.detect(observation)
+
+    assert engine.calls == 2
+    assert [(item.text, item.bounds) for item in percepts] == [
+        ("LEFT", Rect(10, 20, 40, 15)),
+        ("RIGHT", Rect(110, 20, 40, 15)),
+    ]
+
+
+def test_rapidocr_active_focus_upscales_action_region_and_restores_coordinates() -> None:
+    class FakeRapidOCR:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, _image: np.ndarray) -> SimpleNamespace:
+            self.calls += 1
+            text = "SCREEN" if self.calls == 1 else "ALFKI"
+            return SimpleNamespace(
+                boxes=np.asarray(
+                    [[[24, 10], [64, 10], [64, 30], [24, 30]]],
+                    dtype=np.float32,
+                ),
+                txts=(text,),
+                scores=(0.95,),
+            )
+
+    engine = FakeRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(100, 20, 80, 30))
+
+    percepts = sensor.detect(
+        _observation(screenshot=np.full((100, 300, 3), 255, dtype=np.uint8))
+    )
+
+    assert engine.calls == 2
+    focused = next(item for item in percepts if item.text == "ALFKI")
+    assert focused.bounds == Rect(100, 13, 20, 10)
+    assert focused.attributes["active-perception-bounds"] == "100,20,80,30"
+
+
+def test_rapidocr_focus_recognizes_single_character_when_detector_misses_it() -> None:
+    class FakeRapidOCR:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, bool]] = []
+
+        def __call__(self, _image: np.ndarray, **options: bool) -> SimpleNamespace:
+            self.calls.append(options)
+            if options.get("use_det") is False:
+                return SimpleNamespace(txts=("1",), scores=(0.97,))
+            return SimpleNamespace(boxes=None, txts=None, scores=None)
+
+    engine = FakeRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(100, 20, 80, 30))
+
+    percepts = sensor.detect(
+        _observation(screenshot=np.full((100, 300, 3), 255, dtype=np.uint8))
+    )
+
+    focused = next(item for item in percepts if item.text == "1")
+    assert focused.bounds == Rect(100, 20, 80, 30)
+    assert focused.attributes == {
+        "active-perception-bounds": "100,20,80,30",
+        "recognition-mode": "focused-field",
+    }
+    assert engine.calls[-1] == {
+        "use_det": False,
+        "use_cls": False,
+        "use_rec": True,
+    }
+
+
+def test_text_sized_edge_contour_remains_a_hierarchy_label() -> None:
+    visual = _StaticSensor(
+        "edge-ui-detector",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "text-contour",
+                PerceptModality.VISUAL,
+                Rect(20, 30, 70, 16),
+                source="edge-ui-detector",
+                role="control",
+            ),
+        ),
+    )
+    ocr = _StaticSensor(
+        "rapidocr",
+        PerceptModality.TEXT,
+        (
+            _percept(
+                "employee-label",
+                PerceptModality.TEXT,
+                Rect(20, 30, 70, 16),
+                source="rapidocr",
+                role="text",
+                text="Employee ID",
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual, ocr)).integrate(_observation())
+
+    assert [(item.name, item.role) for item in result.affordances] == [
+        ("Employee ID", "text")
+    ]
+
+
+def test_focused_ocr_binds_to_best_changed_input_frame_globally() -> None:
+    visual = _StaticSensor(
+        "edge-ui-detector",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "broad-frame",
+                PerceptModality.VISUAL,
+                Rect(90, 10, 120, 70),
+                source="edge-ui-detector",
+                role="input-frame",
+            ),
+            _percept(
+                "changed-frame",
+                PerceptModality.VISUAL,
+                Rect(102, 22, 78, 32),
+                source="edge-ui-detector",
+                role="input-frame",
+            ),
+        ),
+    )
+    focused = _StaticSensor(
+        "rapidocr",
+        PerceptModality.TEXT,
+        (
+            Percept(
+                "focused-value",
+                PerceptModality.TEXT,
+                Rect(100, 20, 80, 30),
+                0.97,
+                "rapidocr",
+                role="text",
+                text="1",
+                attributes={"active-perception-bounds": "100,20,80,30"},
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual, focused)).integrate(_observation())
+
+    changed = next(
+        item for item in result.affordances if item.bounds == Rect(102, 22, 78, 32)
+    )
+    broad = next(
+        item for item in result.affordances if item.bounds == Rect(90, 10, 120, 70)
+    )
+    assert changed.attributes["value-candidates"] == '["1"]'
+    assert "value-candidates" not in broad.attributes
+
+
+def test_text_sized_input_frame_does_not_consume_its_ocr_label() -> None:
+    visual = _StaticSensor(
+        "edge-ui-detector",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "false-frame",
+                PerceptModality.VISUAL,
+                Rect(20, 30, 70, 16),
+                source="edge-ui-detector",
+                role="input-frame",
+            ),
+        ),
+    )
+    ocr = _StaticSensor(
+        "rapidocr",
+        PerceptModality.TEXT,
+        (
+            _percept(
+                "price-label",
+                PerceptModality.TEXT,
+                Rect(20, 30, 70, 16),
+                source="rapidocr",
+                role="text",
+                text="Unit price",
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual, ocr)).integrate(_observation())
+
+    assert any(item.name == "Unit price" and item.role == "text" for item in result.affordances)
+    assert not any(item.name == "Unit price" and item.role == "textbox" for item in result.affordances)
+
+
+def test_rapidocr_focus_limits_recognition_crop_for_oversized_input_frame() -> None:
+    class FakeRapidOCR:
+        def __init__(self) -> None:
+            self.recognition_shapes: list[tuple[int, ...]] = []
+
+        def __call__(self, image: np.ndarray, **options: bool) -> SimpleNamespace:
+            if options.get("use_det") is False:
+                self.recognition_shapes.append(image.shape)
+                return SimpleNamespace(txts=("ALFKI",), scores=(0.99,))
+            return SimpleNamespace(boxes=None, txts=None, scores=None)
+
+    engine = FakeRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(100, 20, 200, 60))
+
+    percepts = sensor.detect(
+        _observation(screenshot=np.full((120, 360, 3), 255, dtype=np.uint8))
+    )
+
+    focused = next(item for item in percepts if item.text == "ALFKI")
+    assert focused.bounds == Rect(100, 20, 200, 60)
+    # 26 px visual row, inset by 3 px vertically, then upscaled by two.
+    assert engine.recognition_shapes == [(40, 388, 3)]
+
+
+def test_rapidocr_focus_tightens_wide_field_around_single_digit_ink() -> None:
+    class FakeRapidOCR:
+        def __init__(self) -> None:
+            self.recognition_shapes: list[tuple[int, ...]] = []
+
+        def __call__(self, image: np.ndarray, **options: bool) -> SimpleNamespace:
+            if options.get("use_det") is False:
+                self.recognition_shapes.append(image.shape)
+                return SimpleNamespace(txts=("1",), scores=(0.96,))
+            return SimpleNamespace(boxes=None, txts=None, scores=None)
+
+    screenshot = np.full((80, 260, 3), 255, dtype=np.uint8)
+    screenshot[31:43, 210:214] = 20
+    engine = FakeRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(20, 24, 200, 26))
+
+    percepts = sensor.detect(_observation(screenshot=screenshot))
+
+    assert next(item.text for item in percepts if item.text == "1") == "1"
+    assert len(engine.recognition_shapes) == 1
+    assert engine.recognition_shapes[0][1] < 40
+
+
+def test_rapidocr_corrects_non_ascii_misread_of_narrow_digit_one() -> None:
+    class FakeRapidOCR:
+        def __call__(self, _image: np.ndarray, **options: bool) -> SimpleNamespace:
+            if options.get("use_det") is False:
+                return SimpleNamespace(txts=("中",), scores=(0.68,))
+            return SimpleNamespace(boxes=None, txts=None, scores=None)
+
+    screenshot = np.full((80, 260, 3), 255, dtype=np.uint8)
+    screenshot[31:46, 210:215] = 20
+    sensor = RapidOCRSensor(engine=FakeRapidOCR(), max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(20, 24, 200, 28))
+
+    percepts = sensor.detect(_observation(screenshot=screenshot))
+
+    corrected = next(
+        item
+        for item in percepts
+        if item.attributes.get("recognition-mode") == "focused-field"
+    )
+    assert corrected.text == "1"
+    assert corrected.confidence == 0.72
+
+
+def test_rapidocr_normalizes_selected_native_text_before_recognition() -> None:
+    class FakeRapidOCR:
+        def __init__(self) -> None:
+            self.recognition_mean = 0.0
+
+        def __call__(self, image: np.ndarray, **options: bool) -> SimpleNamespace:
+            if options.get("use_det") is False:
+                self.recognition_mean = float(image.mean())
+                # A normalized selection has a light background. Returning 5
+                # models the recognizer reading the restored glyph polarity.
+                if self.recognition_mean > 127.0:
+                    return SimpleNamespace(txts=("5",), scores=(0.98,))
+                return SimpleNamespace(txts=None, scores=None)
+            return SimpleNamespace(boxes=None, txts=None, scores=None)
+
+    screenshot = np.full((80, 260, 3), 255, dtype=np.uint8)
+    # Full-height dark Windows selection with light pixels representing the
+    # selected glyph. Its outer component touches both ROI vertical edges.
+    screenshot[27:49, 210:218] = 20
+    screenshot[31:34, 212:216] = 245
+    screenshot[36:39, 212:216] = 245
+    screenshot[42:45, 212:216] = 245
+    engine = FakeRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(20, 24, 200, 28))
+
+    percepts = sensor.detect(_observation(screenshot=screenshot))
+
+    selected = next(
+        item
+        for item in percepts
+        if item.attributes.get("recognition-mode")
+        == "focused-field-selection-normalized"
+    )
+    assert selected.text == "5"
+    assert engine.recognition_mean > 127.0
+
+
+def test_rapidocr_fast_path_skips_full_frame_but_keeps_focused_read() -> None:
+    class RecordingRapidOCR:
+        def __init__(self) -> None:
+            self.calls: list[tuple[tuple[int, ...], dict[str, bool]]] = []
+
+        def __call__(self, image: np.ndarray, **options: bool) -> SimpleNamespace:
+            self.calls.append((image.shape, dict(options)))
+            return SimpleNamespace(boxes=None, txts=None, scores=None)
+
+    screenshot = np.full((80, 260, 3), 255, dtype=np.uint8)
+    engine = RecordingRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(120, 24, 80, 28))
+    sensor.set_runtime_fast_path(True)
+
+    sensor.detect(_observation(screenshot=screenshot))
+
+    assert engine.calls
+    assert all(shape[:2] != screenshot.shape[:2] for shape, _options in engine.calls)
+    assert all(options.get("use_det") is False for _shape, options in engine.calls)
+
+
+def test_rapidocr_focused_read_removes_blinking_native_caret() -> None:
+    class RecordingRapidOCR:
+        def __init__(self) -> None:
+            self.recognition_shapes: list[tuple[int, ...]] = []
+
+        def __call__(self, image: np.ndarray, **options: bool) -> SimpleNamespace:
+            assert options.get("use_det") is False
+            self.recognition_shapes.append(image.shape)
+            return SimpleNamespace(txts=("5",), scores=(0.98,))
+
+    screenshot = np.full((80, 260, 3), 255, dtype=np.uint8)
+    # Full-height thin edit caret far from the actual glyph.
+    screenshot[27:49, 30:32] = 10
+    screenshot[32:44, 200:206] = 20
+    engine = RecordingRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(20, 24, 200, 28))
+    sensor.set_runtime_fast_path(True)
+
+    percepts = sensor.detect(_observation(screenshot=screenshot))
+
+    assert next(item.text for item in percepts if item.text == "5") == "5"
+    # If the caret were retained, tightening would span almost the full field.
+    assert engine.recognition_shapes[0][1] < 40
+
+
+def test_rapidocr_removes_caret_touching_the_last_glyph() -> None:
+    class RecordingRapidOCR:
+        def __init__(self) -> None:
+            self.recognition_shapes: list[tuple[int, ...]] = []
+
+        def __call__(self, image: np.ndarray, **options: bool) -> SimpleNamespace:
+            assert options.get("use_det") is False
+            self.recognition_shapes.append(image.shape)
+            return SimpleNamespace(txts=("5",), scores=(0.98,))
+
+    screenshot = np.full((80, 260, 3), 255, dtype=np.uint8)
+    # The last glyph column touches a full-height two-pixel caret, producing
+    # one connected component rather than the isolated-caret case above.
+    screenshot[32:44, 200:207] = 20
+    screenshot[27:49, 206:208] = 10
+    engine = RecordingRapidOCR()
+    sensor = RapidOCRSensor(engine=engine, max_tile_dimension=1000)
+    sensor.set_focus_bounds(Rect(20, 24, 200, 28))
+    sensor.set_runtime_fast_path(True)
+
+    percepts = sensor.detect(_observation(screenshot=screenshot))
+
+    assert next(item.text for item in percepts if item.text == "5") == "5"
+    assert engine.recognition_shapes[0][1] < 40
+
+
+def test_focused_ocr_value_fuses_with_acted_on_frame_not_broad_container() -> None:
+    visual = _StaticSensor(
+        "ui-object-model",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "broad-container",
+                PerceptModality.VISUAL,
+                Rect(90, 10, 120, 70),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+            _percept(
+                "actual-input",
+                PerceptModality.VISUAL,
+                Rect(100, 20, 80, 30),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+        ),
+    )
+    focused_ocr = _StaticSensor(
+        "neural-ocr",
+        PerceptModality.TEXT,
+        (
+            Percept(
+                "focused-value",
+                PerceptModality.TEXT,
+                Rect(110, 27, 30, 12),
+                0.99,
+                "neural-ocr",
+                role="text",
+                text="ALFKI",
+                attributes={"active-perception-bounds": "100,20,80,30"},
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual, focused_ocr)).integrate(
+        _observation()
+    )
+
+    actual = next(
+        item for item in result.affordances if item.bounds == Rect(100, 20, 80, 30)
+    )
+    broad = next(
+        item for item in result.affordances if item.bounds == Rect(90, 10, 120, 70)
+    )
+    assert actual.attributes["value"] == "ALFKI"
+    assert actual.attributes["value-candidates"] == '["ALFKI"]'
+    assert "value" not in broad.attributes
+
+
 def test_omniparser_detector_parses_normalized_interactive_boxes() -> None:
     payload = (
         "ignored annotation\n"
@@ -553,6 +1153,189 @@ def test_visual_frame_and_independent_ocr_label_form_contextual_field_group() ->
     assert fields[0].name == "Client ID"
     assert fields[0].attributes["grouping-rule"] == "same-row-proximity"
     assert len(fields[0].child_ids) == 2
+    matched = EntityQuery(
+        "order.customer",
+        role="textbox",
+        observed_name="Client ID",
+        enabled=True,
+        description="Client ID field",
+    ).resolve_matches(world.scene_graph)
+    assert len(matched) == 1
+    # With one textbox the resolver can safely use uniqueness; in a real
+    # multi-field Access form the same upgraded relation is used as
+    # graph-label evidence.
+    assert matched[0].source in {"graph-label", "unique-structural-candidate"}
+    assert world.scene_graph.get(matched[0].entity.entity_id).confidence >= 0.58
+
+
+def test_compact_tooltip_border_is_not_promoted_to_input_control() -> None:
+    visual = _StaticSensor(
+        "ui-object-model",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "tooltip-border",
+                PerceptModality.VISUAL,
+                Rect(509, 391, 65, 17),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+        ),
+    )
+    ocr = _StaticSensor(
+        "neural-ocr",
+        PerceptModality.TEXT,
+        (
+            _percept(
+                "tooltip-text",
+                PerceptModality.TEXT,
+                Rect(507, 386, 69, 24),
+                source="neural-ocr",
+                role="text",
+                text="Shipper ID",
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual, ocr)).integrate(
+        _observation(screenshot=np.full((450, 700, 3), 255, dtype=np.uint8))
+    )
+
+    assert len(result.affordances) == 1
+    assert result.affordances[0].role == "text"
+    assert result.affordances[0].name == "Shipper ID"
+
+
+def test_hierarchy_prefers_compact_same_row_field_over_multirow_frame() -> None:
+    visual = _StaticSensor(
+        "ui-object-model",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "oversized-frame",
+                PerceptModality.VISUAL,
+                Rect(150, 10, 100, 76),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+            _percept(
+                "compact-frame",
+                PerceptModality.VISUAL,
+                Rect(150, 35, 100, 39),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+        ),
+    )
+    ocr = _StaticSensor(
+        "neural-ocr",
+        PerceptModality.TEXT,
+        (
+            _percept(
+                "employee-label",
+                PerceptModality.TEXT,
+                Rect(50, 40, 70, 21),
+                source="neural-ocr",
+                role="text",
+                text="Employee ID",
+            ),
+        ),
+    )
+    world = StructuralMediator(
+        affordance_integrator=HybridAffordanceIntegrator((visual, ocr))
+    ).analyze(_observation(screenshot=np.full((110, 300, 3), 255, dtype=np.uint8)))
+
+    labelled = EntityQuery(
+        "order.employee",
+        role="textbox",
+        observed_name="Employee ID",
+        description="Employee ID field",
+    ).resolve(world.scene_graph)
+
+    assert len(labelled) == 1
+    assert labelled[0].bounds == Rect(150, 35, 100, 39)
+
+
+def test_ocr_text_inside_visual_input_becomes_agent_visible_value() -> None:
+    visual = _StaticSensor(
+        "ui-object-model",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "visual-client-input",
+                PerceptModality.VISUAL,
+                Rect(150, 30, 100, 28),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+        ),
+    )
+    ocr = _StaticSensor(
+        "neural-ocr",
+        PerceptModality.TEXT,
+        (
+            _percept(
+                "ocr-client-value",
+                PerceptModality.TEXT,
+                Rect(165, 35, 45, 18),
+                source="neural-ocr",
+                role="text",
+                text="ALFKI",
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual, ocr)).integrate(_observation())
+
+    assert len(result.affordances) == 1
+    assert result.affordances[0].role == "textbox"
+    assert result.affordances[0].attributes["value"] == "ALFKI"
+
+
+def test_coarse_visual_field_separates_left_label_from_right_value() -> None:
+    visual = _StaticSensor(
+        "ui-object-model",
+        PerceptModality.VISUAL,
+        (
+            _percept(
+                "visual-client-row",
+                PerceptModality.VISUAL,
+                Rect(40, 30, 230, 28),
+                source="ui-object-model",
+                role="input-frame",
+            ),
+        ),
+    )
+    ocr = _StaticSensor(
+        "neural-ocr",
+        PerceptModality.TEXT,
+        (
+            _percept(
+                "ocr-client-label",
+                PerceptModality.TEXT,
+                Rect(50, 35, 70, 18),
+                source="neural-ocr",
+                role="text",
+                text="Customer ID",
+            ),
+            _percept(
+                "ocr-client-value",
+                PerceptModality.TEXT,
+                Rect(180, 35, 45, 18),
+                source="neural-ocr",
+                role="text",
+                text="ALFKI",
+            ),
+        ),
+    )
+
+    result = HybridAffordanceIntegrator((visual, ocr)).integrate(_observation())
+
+    assert len(result.affordances) == 1
+    field = result.affordances[0]
+    assert field.name == "Customer ID"
+    assert field.attributes["value"] == "ALFKI"
+    assert field.attributes["observed-text"] == "Customer ID ALFKI"
 
 
 def test_tesseract_tsv_parser_produces_word_percepts() -> None:

@@ -13,7 +13,7 @@ from resilient_cua.access_environment import (
     _uia_role,
 )
 from resilient_cua.hierarchy import HierarchyNodeKind
-from resilient_cua.models import ActionType, Rect
+from resilient_cua.models import Action, ActionType, Rect
 from resilient_cua.planning import ConditionKind, Goal
 from resilient_cua.scene_graph import (
     SceneEntity,
@@ -129,6 +129,99 @@ def test_access_uia_roles_match_agent_roles() -> None:
     assert _uia_role("Edit") == "textbox"
     assert _uia_role("SplitButton") == "button"
     assert _uia_role("Window") == "form"
+
+
+def test_visual_only_observation_never_collects_uia_or_database_state() -> None:
+    environment = AccessDesktopEnvironment.__new__(AccessDesktopEnvironment)
+    environment.visual_only = True
+    environment._step_index = 3
+    environment._window = SimpleNamespace(window_text=lambda: "Microsoft Access")
+    environment.working_database = "secret.accdb"
+    environment.state_provider = lambda _path: (_ for _ in ()).throw(
+        AssertionError("database state must not be exposed")
+    )
+    environment._screenshot = lambda: (
+        __import__("numpy").zeros((80, 120, 3), dtype="uint8"),
+        (10, 20),
+    )
+    environment._uia_nodes = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("UIA must not be observed")
+    )
+    environment._observation_metadata = lambda: {}
+
+    observation = environment.observe()
+
+    assert observation.dom == ()
+    assert observation.metadata["backend"] == "access-visual-only"
+    assert observation.metadata["structural_fast_path"] is False
+    assert "working_database" not in observation.metadata
+
+
+def test_visual_only_type_uses_only_coordinate_gated_uia_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[object, ...]] = []
+    fake_pyautogui = SimpleNamespace(
+        click=lambda *args: calls.append(("click", *args)),
+        hotkey=lambda *args: calls.append(("hotkey", *args)),
+        moveTo=lambda *args: calls.append(("moveTo", *args)),
+        write=lambda *args, **kwargs: calls.append(
+            ("write", *args, kwargs.get("interval"))
+        ),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "pyautogui", fake_pyautogui)
+
+    environment = AccessDesktopEnvironment.__new__(AccessDesktopEnvironment)
+    environment.visual_only = True
+    environment._window = SimpleNamespace(set_focus=lambda: None)
+    environment._screen_point = lambda point: (point[0] + 10, point[1] + 20)
+    selected_control = object()
+    environment._control_at_point = lambda point: (
+        calls.append(("hit-test", point)) or selected_control
+    )
+    environment._type_into_control = lambda control, text: (
+        calls.append(("type", control, text)) or True
+    )
+    environment._commit_active_record = lambda: (
+        calls.append(("commit",)) or True
+    )
+    environment.action_settle_ms = 0
+    environment._step_index = 0
+
+    delivered = environment.execute(
+        Action(ActionType.TYPE, "order.customer", (30, 40), "ALFKI")
+    )
+
+    assert delivered
+    assert calls == [
+        ("hit-test", (30, 40)),
+        ("type", selected_control, "ALFKI"),
+        ("commit",),
+        ("moveTo", 18, 28),
+    ]
+
+
+def test_explicit_hover_keeps_pointer_on_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[object, ...]] = []
+    fake_pyautogui = SimpleNamespace(
+        moveTo=lambda *args: calls.append(("moveTo", *args)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "pyautogui", fake_pyautogui)
+    environment = AccessDesktopEnvironment.__new__(AccessDesktopEnvironment)
+    environment._window = SimpleNamespace(set_focus=lambda: None)
+    environment._screen_point = lambda point: (point[0] + 10, point[1] + 20)
+    environment._control_at_point = lambda _point: None
+    environment.action_settle_ms = 0
+    environment._step_index = 0
+
+    delivered = environment.execute(
+        Action(ActionType.HOVER, "order.shipper", (30, 40))
+    )
+
+    assert delivered
+    assert calls == [("moveTo", 40, 60)]
 
 
 def test_type_command_does_not_implicitly_navigate_to_another_control(

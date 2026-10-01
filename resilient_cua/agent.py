@@ -154,6 +154,16 @@ class HierarchicalHybridAgent:
                     candidates,
                     key=lambda node: node.bounds.width * node.bounds.height,
                 ).bounds
+            if (
+                fallback is not None
+                and fallback.x <= x < fallback.x + fallback.width
+                and fallback.y <= y < fallback.y + fallback.height
+            ):
+                # Screenshot-only reflex grounding already carries the
+                # precise verified control rectangle. Do not replace it with
+                # a generic point-centred box merely because no DOM node is
+                # intentionally exposed.
+                return fallback
             enclosing = [
                 node.bounds
                 for node in observation.dom
@@ -246,6 +256,8 @@ class HierarchicalHybridAgent:
             and fused.bounds is not None
             and fused.confidence >= self.config.confidence_threshold
             and visual_anchor_eligible
+            and not fused.uncertain
+            and not fused.conflicts
             and not reflex_blocked
         )
 
@@ -257,6 +269,7 @@ class HierarchicalHybridAgent:
         fallback_bounds: Rect | None = None,
         *,
         source: str = "verified-action",
+        context_bounds: Rect | None = None,
     ) -> Anchor | None:
         """Commit grounding only after the action's effect was verified."""
         if action.target_id != semantic_target:
@@ -280,6 +293,11 @@ class HierarchicalHybridAgent:
             # A verified VLM grounding is authoritative self-healing. It must
             # replace a stale visual template rather than be diluted by it.
             replace=repair is not None,
+            context_bounds=context_bounds,
+            mask_action_interior=action.kind == ActionType.TYPE,
+            require_semantic_context=(
+                action.kind == ActionType.TYPE and not observation.dom
+            ),
         )
 
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:

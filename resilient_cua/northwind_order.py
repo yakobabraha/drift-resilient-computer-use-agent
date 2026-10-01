@@ -169,6 +169,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         mask_control_identity: bool = False,
         expose_database_state: bool = False,
         drift: AccessDriftConfig | None = None,
+        visual_only: bool = False,
     ) -> None:
         self.request = request
         self.baseline_max_order_id = 0
@@ -186,6 +187,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
                 self._database_goal_satisfied if request is not None else None
             ),
             action_settle_ms=action_settle_ms,
+            visual_only=visual_only,
         )
 
     def _uia_nodes(

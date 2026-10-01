@@ -87,12 +87,14 @@ or `NorthwindOrderPlanner` in the agent path:
 
 ```powershell
 .venv\Scripts\python.exe demos\run_general_access_agent.py `
-  --instruction "Create a Northwind order for customer ALFKI, handled by employee 1, shipped with shipper 1, containing 5 units of product 1 at 18 per unit."
+  --customer ALFKI --employee 7 --shipper 3 `
+  --product 42 --quantity 27 --unit-price 37
 ```
 
-The `--expected-order-json` argument belongs exclusively to the private test
-oracle. It is deliberately not included in the `Goal`, planner context,
-environment observations, or action monitor.
+These parameters generate both the natural-language instruction and a separate
+private oracle. The oracle is deliberately not included in the `Goal`, planner
+context, environment observations, or action monitor. `--instruction` and
+`--expected-order-json` remain available as explicit overrides.
 
 ### Deterministic Access drift
 
@@ -100,27 +102,35 @@ The same controlled form can be perturbed without changing the agent:
 
 ```powershell
 .venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --visual-only `
+  --episodes 4 `
   --drift relocation,label,column-reorder `
+  --drift-from-episode 3 `
   --drift-seed 17 `
-  --drift-intensity 2
+  --drift-intensity 1 `
+  --customer ALFKI --employee 7 --shipper 3 `
+  --product 42 --quantity 27 --unit-price 37
 ```
 
-This command is a three-episode Adaptive Visual Anchoring experiment by
-default. One controller and anchor cache are retained while the disposable
+This is the recommended four-episode Adaptive Visual Anchoring experiment. One
+controller, validated plan, and anchor cache are retained while the disposable
 Access application is reset for each order:
 
 1. Episode 1 is stable and starts with a cold cache. Every task action must use
    the supervisor, and only verified actions create version-1 anchors.
-2. Episode 2 applies the configured drift. A cached match below `tau = 0.90`
+2. Episode 2 repeats the stable layout and demonstrates plan/anchor fast-path
+   reuse without VLM action grounding.
+3. Episode 3 applies the configured drift. A cached match below `tau = 0.90`
    cannot enter the reflex path; the supervisor repairs the grounding and the
    accepted action writes the next anchor version.
-3. Episode 3 repeats the drifted layout. The repaired anchors should now enter
-   the fast path without new vision-recovery calls.
+4. Episode 4 repeats the drifted layout. The repaired anchors should now enter
+   the fast path without new VLM action-grounding calls.
 
-The trace prints fused confidence, visual-anchor confidence, and grounding
-path separately. A `fast_path` line is valid in this experiment only when
-`anchor-confidence >= 0.900`. Use `--episodes 1 --drift-from-episode 1` for a
-single directly drifted diagnostic run.
+The trace prints fused confidence, visual-anchor confidence, grounding path,
+monitor latency, total VLM supervisor calls, and the subset caused by a
+rejected action. Initial deliberate grounding is therefore no longer
+mislabelled as recovery. A `fast_path` line is valid in this experiment only
+when `anchor-confidence >= 0.900`.
 
 At startup the runner prints the active sensor ensemble. The normal local mode
 must show:

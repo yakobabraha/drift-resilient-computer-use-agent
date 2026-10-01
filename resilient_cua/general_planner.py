@@ -7,7 +7,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -651,6 +651,7 @@ class OpenAIGeneralPlanner:
             str, str, tuple[tuple[str, str], ...]
         ] | None = None
         self._episode_initial_plan: Plan | None = None
+        self._verified_anchor_keys: frozenset[str] = frozenset()
 
     @staticmethod
     def _usage_value(usage: Any, name: str) -> int:
@@ -697,6 +698,19 @@ class OpenAIGeneralPlanner:
         self.replan_context = None
         self._episode_goal_key = self._goal_key(goal)
         self._episode_initial_plan = None
+
+    def set_verified_anchor_keys(self, keys: Iterable[str]) -> None:
+        """Expose only semantic identities committed after monitored actions."""
+
+        self._verified_anchor_keys = frozenset(str(key) for key in keys)
+
+    def _cached_plan_is_anchor_compatible(self, plan: Plan) -> bool:
+        """Whether every cached step has independently verified visual memory."""
+
+        return bool(plan.steps) and all(
+            step.target.anchor_key in self._verified_anchor_keys
+            for step in plan.steps
+        )
 
     def finish_episode(self, goal: Goal, success: bool) -> None:
         """Promote only a plan whose complete execution was verified."""
@@ -946,7 +960,10 @@ class OpenAIGeneralPlanner:
             self._episode_goal_key = key
         if self.config.reuse_validated_plans and self.replan_context is None:
             cached = self._validated_plan_cache.get(key)
-            if cached is not None and self._cached_plan_is_compatible(cached, graph):
+            if cached is not None and (
+                self._cached_plan_is_compatible(cached, graph)
+                or self._cached_plan_is_anchor_compatible(cached)
+            ):
                 self.plan_cache_hits += 1
                 reused = Plan(
                     goal,

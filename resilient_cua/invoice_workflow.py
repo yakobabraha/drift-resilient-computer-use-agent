@@ -155,6 +155,9 @@ def make_invoice_environment(
         completion_selector='[data-testid="invoice-status"]',
         completion_text="Invoice saved",
         action_settle_ms=action_settle_ms,
+        # The controlled benchmark must expose wrong coordinates and unsafe
+        # clicks. The page records simulated destructive events privately.
+        semantic_action_guard=False,
         reset_query_schedule=(
             drift_schedule.query_for if drift_schedule is not None else None
         ),

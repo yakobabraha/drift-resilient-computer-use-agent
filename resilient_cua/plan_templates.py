@@ -92,33 +92,72 @@ class VerifiedPlanTemplate:
                 "record is missing plan-template bindings: " + ", ".join(missing)
             )
         step_slots = dict(self.step_slots)
-        rebound_steps = tuple(
-            replace(
+        rebound_steps: list[PlanStep] = []
+        prior_effects: list[Condition] = []
+        for step in self.source_plan.steps:
+            preconditions = tuple(
+                self._bind_condition(condition, values)
+                for condition in step.preconditions
+            )
+            postconditions = tuple(
+                self._bind_condition(condition, values)
+                for condition in step.postconditions
+            )
+            if step.action == ActionType.CLICK:
+                # Model-authored click guards often paraphrase an earlier TYPE
+                # effect (for example "amount is filled") in a different
+                # condition shape. On a verified reusable plan, replace only
+                # guards addressing such a target with the exact monitored
+                # postcondition that produced it. Unrelated safety guards and
+                # the click target's own exists/enabled/unblocked guards remain
+                # untouched. This is application-independent and strengthens
+                # the evidence contract instead of silently dropping a guard.
+                canonical: list[Condition] = []
+                for condition in preconditions:
+                    replacements = tuple(
+                        effect
+                        for effect in prior_effects
+                        if self._same_target(condition, effect)
+                    )
+                    candidates = replacements or (condition,)
+                    for candidate in candidates:
+                        if candidate not in canonical:
+                            canonical.append(candidate)
+                preconditions = tuple(canonical)
+            rebound = replace(
                 step,
                 value=(
                     values[step_slots[step.step_id]]
                     if step.step_id in step_slots
                     else step.value
                 ),
-                preconditions=tuple(
-                    self._bind_condition(condition, values)
-                    for condition in step.preconditions
-                ),
-                postconditions=tuple(
-                    self._bind_condition(condition, values)
-                    for condition in step.postconditions
-                ),
+                preconditions=preconditions,
+                postconditions=postconditions,
             )
-            for step in self.source_plan.steps
-        )
+            rebound_steps.append(rebound)
+            prior_effects.extend(postconditions)
         return Plan(
             goal=goal,
-            steps=rebound_steps,
+            steps=tuple(rebound_steps),
             planner_name=f"{self.source_plan.planner_name}+verified-template",
             goal_conditions=tuple(
                 self._bind_condition(condition, values)
                 for condition in self.source_plan.goal_conditions
             ),
+        )
+
+    @staticmethod
+    def _same_target(left: Condition, right: Condition) -> bool:
+        """Whether two guards address the same stable semantic entity."""
+
+        left_query = left.query
+        right_query = right.query
+        return bool(
+            left_query.semantic_name == right_query.semantic_name
+            or (
+                left_query.entity_id is not None
+                and left_query.entity_id == right_query.entity_id
+            )
         )
 
 

@@ -103,6 +103,7 @@ class OpenAIVisionReasoner:
         *,
         model: str | None = None,
         image_detail: Literal["low", "high", "auto"] = "high",
+        reasoning_effort: Literal["minimal", "low", "medium", "high"] = "low",
         max_graph_entities: int = 120,
         client: Any | None = None,
     ) -> None:
@@ -112,6 +113,7 @@ class OpenAIVisionReasoner:
             raise ValueError("max_graph_entities must be positive")
         self.model = model or os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6")
         self.image_detail = image_detail
+        self.reasoning_effort = reasoning_effort
         self.max_graph_entities = max_graph_entities
         self.client = client
         self.calls = 0
@@ -300,6 +302,93 @@ class OpenAIVisionReasoner:
         )
 
     @staticmethod
+    def _overlap_ratio(first: Rect, second: Rect) -> float:
+        left = max(first.x, second.x)
+        top = max(first.y, second.y)
+        right = min(first.x + first.width, second.x + second.width)
+        bottom = min(first.y + first.height, second.y + second.height)
+        intersection = max(0, right - left) * max(0, bottom - top)
+        smaller = min(
+            max(1, first.width * first.height),
+            max(1, second.width * second.height),
+        )
+        return intersection / smaller
+
+    @classmethod
+    def _structural_node_for_fused_entity(
+        cls,
+        entity: Any,
+        observation: Observation,
+    ) -> Any | None:
+        """Map a fused visual entity back to one unambiguous action node.
+
+        Hybrid affordance integration may preserve a visual percept ID as the
+        graph entity's provenance even though the same rectangle was fused
+        with UIA. Exact source-ID lookup therefore is insufficient. Require
+        matching interactive role and strong geometric agreement, and fail
+        closed when two candidates are too close.
+        """
+        input_roles = {"textbox", "combobox", "spinbutton"}
+
+        def compatible_role(node_role: str) -> bool:
+            return node_role == entity.role or (
+                node_role in input_roles and entity.role in input_roles
+            )
+
+        ranked = sorted(
+            (
+                (cls._overlap_ratio(entity.bounds, node.bounds), node)
+                for node in observation.dom
+                if node.visible
+                and node.enabled
+                and node.role in _INTERACTIVE_ROLES
+                and compatible_role(node.role)
+            ),
+            key=lambda item: item[0],
+            reverse=True,
+        )
+        if not ranked or ranked[0][0] < 0.75:
+            return None
+        if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.10:
+            return None
+        return ranked[0][1]
+
+    @staticmethod
+    def _actionable_graph_entity(
+        world_model: StructuralWorldModel,
+        entity_id: str,
+    ) -> Any | None:
+        """Resolve one selected label to its unique safe actionable target."""
+        graph = world_model.scene_graph
+        entity = graph.get(entity_id)
+        if entity is None or not entity.enabled:
+            return None
+        if entity.role in _INTERACTIVE_ROLES:
+            return entity
+        descendants = [
+            candidate
+            for candidate in graph.descendants_of(entity_id)
+            if candidate.enabled and candidate.role in _INTERACTIVE_ROLES
+        ]
+        if len(descendants) == 1:
+            return descendants[0]
+        labelled_targets = [
+            graph.get(edge.target_id)
+            for edge in graph.relations
+            if edge.source_id == entity_id
+            and edge.relation.value == "labels"
+            and edge.confidence >= 0.70
+        ]
+        actionable = [
+            target
+            for target in labelled_targets
+            if target is not None
+            and target.enabled
+            and target.role in _INTERACTIVE_ROLES
+        ]
+        return actionable[0] if len(actionable) == 1 else None
+
+    @staticmethod
     def _grounding_for_decision(
         decision: VisionDecision,
         observation: Observation,
@@ -322,8 +411,30 @@ class OpenAIVisionReasoner:
                 ),
                 None,
             )
+            if source_node is None and observation.dom:
+                source_node = OpenAIVisionReasoner._structural_node_for_fused_entity(
+                    entity,
+                    observation,
+                )
             if source_node is None:
-                return None, None, None, None
+                # A screenshot-only world model deliberately has no raw
+                # DOM/UIA nodes. Its scene entities were synthesized from
+                # independently detected visual affordances, so the selected
+                # interactive entity's own bounds are the grounding source.
+                # Do not use this fallback when a structural list exists: in
+                # that case a missing source indicates a stale/invalid ID.
+                if observation.dom or entity.role not in _INTERACTIVE_ROLES:
+                    return None, None, None, None
+                height, width = observation.screenshot.shape[:2]
+                visual_bounds = entity.bounds.clamp(width, height)
+                if visual_bounds.width <= 0 or visual_bounds.height <= 0:
+                    return None, None, None, None
+                return (
+                    visual_bounds.center,
+                    entity.name,
+                    visual_bounds,
+                    entity.entity_id,
+                )
             return (
                 source_node.bounds.center,
                 entity.name or source_node.name,
@@ -434,6 +545,7 @@ class OpenAIVisionReasoner:
                     },
                 ],
                 text_format=VisionDecision,
+                reasoning={"effort": self.reasoning_effort},
             )
         finally:
             self.last_latency_ms = (time.perf_counter() - started) * 1000.0
@@ -476,10 +588,25 @@ class OpenAIVisionReasoner:
             )
 
         if decision.selected_entity_id and world_model is not None:
-            selected_entity = world_model.scene_graph.get(decision.selected_entity_id)
+            selected_entity = self._actionable_graph_entity(
+                world_model,
+                decision.selected_entity_id,
+            )
+            if selected_entity is None:
+                return Action(
+                    ActionType.FAIL,
+                    step.stable_target,
+                    rationale=(
+                        "vlm-selected-invalid-or-missing-target: "
+                        f"entity={decision.selected_entity_id!r} is not actionable"
+                    ),
+                )
+            if selected_entity.entity_id != decision.selected_entity_id:
+                decision = decision.model_copy(
+                    update={"selected_entity_id": selected_entity.entity_id}
+                )
             if (
-                selected_entity is not None
-                and selected_entity.properties.get("data-safety-risk") == "destructive"
+                selected_entity.properties.get("data-safety-risk") == "destructive"
                 and not (
                     self._tokens(f"{step.target} {step.stable_target}")
                     & {"delete", "remove", "destroy", "erase"}
@@ -495,10 +622,17 @@ class OpenAIVisionReasoner:
             self._grounding_for_decision(decision, observation, world_model)
         )
         if point is None:
+            selection = (
+                f"entity={decision.selected_entity_id!r}, "
+                f"node={decision.selected_node_id!r}, "
+                f"xy=({decision.x!r},{decision.y!r}), "
+                f"bbox=({decision.bbox_x!r},{decision.bbox_y!r},"
+                f"{decision.bbox_width!r},{decision.bbox_height!r})"
+            )
             return Action(
                 ActionType.FAIL,
                 step.stable_target,
-                rationale="vlm-selected-invalid-or-missing-target",
+                rationale=f"vlm-selected-invalid-or-missing-target: {selection}",
             )
 
         kind = ActionType(decision.action)

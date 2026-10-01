@@ -112,21 +112,25 @@ combined and are reproduced from the same seed and intensity:
 
 ```powershell
 .venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --visual-only `
+  --episodes 4 `
   --drift relocation,label,column-reorder `
+  --drift-from-episode 3 `
   --drift-seed 17 `
-  --drift-intensity 2
+  --drift-intensity 1 `
+  --customer ALFKI --employee 7 --shipper 3 `
+  --product 42 --quantity 27 --unit-price 37
 
 .venv\Scripts\python.exe demos\run_general_access_agent.py `
   --drift extra-row,resize
 ```
 
-The general Access demo now defaults to a three-episode anchor
-experiment with one persistent controller cache: stable cold-cache learning,
-drift from episode 2, and reuse of the repaired cache in episode 3. Its reflex
-threshold defaults to `tau = 0.90`, and `fast_path` additionally requires the
-cached visual-anchor confidence itself to cross that threshold. The trace
-prints fused confidence and anchor confidence separately. Use
-`--episodes 1 --drift-from-episode 1` for the previous single-run diagnostic.
+The command above is the recommended four-episode anchor experiment with one
+persistent controller cache: stable cold-cache learning, stable fast-path
+reuse, drift detection and repair from episode 3, and repaired-cache reuse in
+episode 4. Its reflex threshold defaults to `tau = 0.90`, and `fast_path`
+additionally requires the cached visual-anchor confidence itself to cross that
+threshold.
 
 Supported modes are `relocation`, `label`, `column-reorder`, `extra-row`, and
 `resize`; `all` enables all five. Relocation moves complete label/editor groups,
@@ -343,6 +347,11 @@ Planning and visual recovery are two structured responsibilities, not two
 separately configured foundation models in this demo. Both use `--model`;
 planning runs once for a repeated verified workflow, while visual recovery is
 invoked only when grounding confidence or action evidence requires it.
+The current controlled experiments pin that shared multimodal model to
+`gpt-5.6`. In the planner it acts as an LLM over instruction plus serialized
+scene graph; in recovery it acts as a VLM over pixels plus graph context. The
+end-to-end baseline wraps the same model in an action loop, which gives it the
+architectural role of a VLA without introducing a separately trained model.
 
 The batch demo uses the same adaptive multimodal sensor schedule as the Access
 demo. On a cold cache, DOM structure, screenshot-based UI-object detection, and

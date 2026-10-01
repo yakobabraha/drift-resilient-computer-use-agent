@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -10,7 +11,7 @@ from itertools import combinations
 from typing import Mapping, Protocol
 
 from .hierarchy import HierarchyNodeKind
-from .models import ActionType
+from .models import ActionType, Rect
 from .scene_graph import SceneEntity, SemanticSceneGraph
 from .semantic_grounding import (
     ContextQuery,
@@ -84,6 +85,11 @@ class EntityQuery:
     def __post_init__(self) -> None:
         if not self.semantic_name.strip():
             raise ValueError("entity query semantic_name must not be empty")
+        # Foundation-model schemas commonly serialize an omitted optional
+        # string as ``""``. Treat that as absent: an empty observed name must
+        # not become an exact query for every visually unlabeled control.
+        if self.observed_name is not None and not self.observed_name.strip():
+            object.__setattr__(self, "observed_name", None)
         object.__setattr__(self, "properties", dict(self.properties))
         object.__setattr__(self, "contexts", tuple(self.contexts))
 
@@ -129,6 +135,44 @@ class EntityQuery:
                 properties=self.properties,
             )
             if exact:
+                # In screenshot-only perception a coarse detected rectangle
+                # can absorb its nearby OCR label and look like an exact
+                # named textbox. Prefer an independently synthesized LABELS
+                # edge to another control: it contains stronger relational
+                # evidence about which rectangle actually accepts input.
+                visually_contaminated = any(
+                    "edge-ui-detector" in entity.properties.get(
+                        "perception-sources", ""
+                    )
+                    and "rapidocr" in entity.properties.get(
+                        "perception-sources", ""
+                    )
+                    for entity in exact
+                )
+                input_role = (self.role or "").casefold() in {
+                    "textbox",
+                    "combobox",
+                    "spinbutton",
+                }
+                if (visually_contaminated or input_role) and self.observed_name:
+                    relational = DEFAULT_SEMANTIC_RESOLVER.resolve(
+                        graph,
+                        intent=self.observed_name,
+                        kind=self.kind,
+                        role=self.role,
+                        within=self.within,
+                        enabled=self.enabled,
+                        properties=self.properties,
+                        contexts=self.contexts,
+                    )
+                    labelled = tuple(
+                        match
+                        for match in relational
+                        if match.source.startswith("graph-label")
+                        and match.entity not in exact
+                    )
+                    if labelled:
+                        return labelled
                 return tuple(
                     SemanticEntityMatch(entity, 1.0, "exact-query", entity.name)
                     for entity in exact
@@ -242,8 +286,76 @@ class Condition:
         } and self.expected_value is None:
             raise ValueError(f"{self.kind.value} requires expected_value")
 
-    def evaluate(self, graph: SemanticSceneGraph) -> bool:
+    def evaluate(
+        self,
+        graph: SemanticSceneGraph,
+        *,
+        focus_bounds: Rect | None = None,
+    ) -> bool:
         entities = self.query.resolve(graph)
+
+        if self.kind in {
+            ConditionKind.PROPERTY_EQUALS,
+            ConditionKind.NUMERIC_EQUALS,
+        } and (entities or focus_bounds is not None):
+            correlated = list(entities)
+            for candidate in graph.entities.values():
+                raw_focus = candidate.properties.get(
+                    "active-perception-bounds",
+                    "",
+                )
+                try:
+                    values = tuple(int(value) for value in raw_focus.split(","))
+                except ValueError:
+                    continue
+                if len(values) != 4:
+                    continue
+                focus = Rect(*values)
+                focus_area = max(1, focus.width * focus.height)
+                correlation_targets = (
+                    (focus_bounds,)
+                    if focus_bounds is not None
+                    else tuple(entity.bounds for entity in entities)
+                )
+                for target in correlation_targets:
+                    left = max(focus.x, target.x)
+                    top = max(focus.y, target.y)
+                    right = min(
+                        focus.x + focus.width,
+                        target.x + target.width,
+                    )
+                    bottom = min(
+                        focus.y + focus.height,
+                        target.y + target.height,
+                    )
+                    overlap = max(0, right - left) * max(0, bottom - top)
+                    target_area = max(1, target.width * target.height)
+                    if overlap / min(focus_area, target_area) >= 0.75:
+                        if candidate not in correlated:
+                            correlated.append(candidate)
+                        break
+            entities = tuple(correlated)
+
+        def property_values(entity: SceneEntity) -> tuple[str, ...]:
+            property_name = self.property_name or ""
+            values: list[str] = []
+            primary = entity.properties.get(property_name)
+            if primary is not None:
+                values.append(primary)
+            if property_name == "value":
+                raw_candidates = entity.properties.get("value-candidates", "")
+                try:
+                    candidates = json.loads(raw_candidates)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    candidates = ()
+                if isinstance(candidates, list):
+                    values.extend(
+                        str(candidate)
+                        for candidate in candidates
+                        if isinstance(candidate, (str, int, float))
+                    )
+            return tuple(dict.fromkeys(values))
+
         if self.kind == ConditionKind.EXISTS:
             return bool(entities)
         if self.kind == ConditionKind.NOT_EXISTS:
@@ -253,17 +365,33 @@ class Condition:
         if self.kind == ConditionKind.UNBLOCKED:
             return any(not graph.blockers_of(entity.entity_id) for entity in entities)
         if self.kind == ConditionKind.PROPERTY_EQUALS:
-            return any(
-                entity.properties.get(self.property_name or "")
-                == (self.expected_value or "")
+            exact = any(
+                observed == (self.expected_value or "")
                 for entity in entities
+                for observed in property_values(entity)
+            )
+            if exact or focus_bounds is None:
+                return exact
+            # Native widgets often render a typed number using localized or
+            # currency formatting (``18`` -> ``$18,00``). Accept equivalent
+            # numeric rendering only for evidence tied to the exact action
+            # ROI. Digit strings with significant leading zeros remain exact
+            # identifiers rather than being weakened to numeric equality.
+            expected_text = (self.expected_value or "").strip()
+            if re.fullmatch(r"[+-]?0\d+", expected_text):
+                return False
+            expected_number = parse_ui_number(expected_text)
+            return expected_number is not None and any(
+                parse_ui_number(observed) == expected_number
+                for entity in entities
+                for observed in property_values(entity)
             )
         if self.kind == ConditionKind.NUMERIC_EQUALS:
             expected = parse_ui_number(self.expected_value or "")
             return expected is not None and any(
-                parse_ui_number(entity.properties.get(self.property_name or "", ""))
-                == expected
+                parse_ui_number(observed) == expected
                 for entity in entities
+                for observed in property_values(entity)
             )
         if self.kind == ConditionKind.NAME_CONTAINS:
             expected = _normalise(self.expected_value or "")
@@ -295,9 +423,15 @@ class PlanStep:
     def preconditions_satisfied(self, graph: SemanticSceneGraph) -> bool:
         return all(condition.evaluate(graph) for condition in self.preconditions)
 
-    def postconditions_satisfied(self, graph: SemanticSceneGraph) -> bool:
+    def postconditions_satisfied(
+        self,
+        graph: SemanticSceneGraph,
+        *,
+        focus_bounds: Rect | None = None,
+    ) -> bool:
         return bool(self.postconditions) and all(
-            condition.evaluate(graph) for condition in self.postconditions
+            condition.evaluate(graph, focus_bounds=focus_bounds)
+            for condition in self.postconditions
         )
 
 
@@ -312,11 +446,16 @@ class Plan:
     def complete(self) -> bool:
         return not self.steps
 
-    def goal_satisfied(self, graph: SemanticSceneGraph) -> bool:
+    def goal_satisfied(
+        self,
+        graph: SemanticSceneGraph,
+        verified_conditions: tuple[Condition, ...] = (),
+    ) -> bool:
         if self.steps:
             return False
         return not self.goal_conditions or all(
-            condition.evaluate(graph) for condition in self.goal_conditions
+            condition in verified_conditions or condition.evaluate(graph)
+            for condition in self.goal_conditions
         )
 
     def advance(self) -> "Plan":

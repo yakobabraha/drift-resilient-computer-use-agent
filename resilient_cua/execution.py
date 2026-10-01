@@ -14,9 +14,21 @@ from .agent import (
     Environment,
     HierarchicalHybridAgent,
 )
-from .models import Action, ActionType, EpisodeResult, Observation, StepTrace, Task, TaskStep
+from .models import (
+    Action,
+    ActionType,
+    EpisodeResult,
+    FusedTarget,
+    Observation,
+    Rect,
+    StepTrace,
+    Task,
+    TaskStep,
+)
 from .loop_runtime import AsyncLoopRuntime, LoopMetrics
-from .planning import Goal, Plan, PlanStep, Planner
+from .hierarchy import HierarchyNodeKind
+from .planning import Condition, ConditionKind, Goal, Plan, PlanStep, Planner
+from .scene_graph import SemanticSceneGraph
 from .world_model import StructuralWorldModel
 
 
@@ -169,6 +181,103 @@ class ExecutionCoordinator:
         if callable(setter):
             setter(enabled)
 
+    def _preconditions_with_verified_anchor(
+        self,
+        step: PlanStep,
+        graph: SemanticSceneGraph,
+        grounding: FusedTarget,
+        verified_effects: tuple[Condition, ...] = (),
+    ) -> bool:
+        """Let independently verified grounding discharge intrinsic guards.
+
+        Screenshot-only graphs can temporarily lose a planner's descriptive
+        row context after the full OCR pass is gated. The anchor is acceptable
+        evidence for the generated EXISTS/ENABLED/UNBLOCKED guards of that same
+        low-risk TYPE target. A CLICK receives the same treatment only when
+        both visual and structural modalities independently exceed tau and
+        agree without conflicts. This avoids a redundant warm-cache fallback
+        while keeping visual-only or changed-button clicks in System 2. Any
+        model-supplied condition must still hold or have independently
+        monitored evidence. Modal blocking remains independently enforced by
+        ``can_use_reflex``.
+        """
+
+        def retained_effect(condition: Condition) -> bool:
+            """Match a precondition to an independently monitored effect.
+
+            Reused plans may construct an equivalent EntityQuery object for a
+            later CLICK guard. Compare its stable semantic identity as well as
+            the condition payload; never discharge EXISTS/ENABLED/UNBLOCKED
+            from history because those properties can change asynchronously.
+            """
+
+            if condition.kind not in {
+                ConditionKind.PROPERTY_EQUALS,
+                ConditionKind.NUMERIC_EQUALS,
+                ConditionKind.NAME_CONTAINS,
+            }:
+                return False
+            for effect in verified_effects:
+                same_target = bool(
+                    condition.query == effect.query
+                    or (
+                        condition.query.semantic_name
+                        == effect.query.semantic_name
+                    )
+                    or (
+                        condition.query.entity_id is not None
+                        and condition.query.entity_id == effect.query.entity_id
+                    )
+                )
+                if (
+                    same_target
+                    and condition.kind == effect.kind
+                    and condition.property_name == effect.property_name
+                    and condition.expected_value == effect.expected_value
+                ):
+                    return True
+            return False
+
+        evaluations = tuple(
+            (
+                condition,
+                condition.evaluate(graph) or retained_effect(condition),
+            )
+            for condition in step.preconditions
+        )
+        if all(satisfied for _condition, satisfied in evaluations):
+            return True
+        threshold = self.controller.config.confidence_threshold
+        if (
+            grounding.bounds is None
+            or grounding.visual_confidence < threshold
+            or grounding.confidence < threshold
+            or grounding.uncertain
+            or grounding.conflicts
+        ):
+            return False
+        if step.action == ActionType.CLICK:
+            if (
+                grounding.structural_confidence < threshold
+                or grounding.reason != "visual-structural-fusion"
+            ):
+                return False
+        elif step.action != ActionType.TYPE:
+            return False
+        intrinsic = {
+            ConditionKind.EXISTS,
+            ConditionKind.ENABLED,
+            ConditionKind.UNBLOCKED,
+        }
+        return all(
+            satisfied
+            or (
+                condition.query == step.target
+                and condition.kind in intrinsic
+            )
+            for condition, satisfied in evaluations
+        )
+
     @staticmethod
     def _controller_step(
         step: PlanStep,
@@ -239,6 +348,60 @@ class ExecutionCoordinator:
             return observation
         return current
 
+    @staticmethod
+    def _overlap_of_smaller(left: Rect, right: Rect) -> float:
+        intersection_left = max(left.x, right.x)
+        intersection_top = max(left.y, right.y)
+        intersection_right = min(left.x + left.width, right.x + right.width)
+        intersection_bottom = min(left.y + left.height, right.y + right.height)
+        intersection = max(0, intersection_right - intersection_left) * max(
+            0,
+            intersection_bottom - intersection_top,
+        )
+        smaller = min(left.width * left.height, right.width * right.height)
+        return intersection / max(1, smaller)
+
+    @classmethod
+    def _visual_anchor_context_bounds(
+        cls,
+        graph: SemanticSceneGraph,
+        action_bounds: Rect | None,
+    ) -> Rect | None:
+        """Find the synthesized label/control group around an action target."""
+
+        if action_bounds is None:
+            return None
+        candidates = [
+            entity
+            for entity in graph.entities.values()
+            if entity.kind == HierarchyNodeKind.FIELD_GROUP
+            and cls._overlap_of_smaller(entity.bounds, action_bounds) >= 0.75
+        ]
+        if not candidates:
+            return None
+        return min(
+            candidates,
+            key=lambda entity: entity.bounds.width * entity.bounds.height,
+        ).bounds
+
+    @classmethod
+    def _claimed_anchor_collision(
+        cls,
+        target: str,
+        bounds: Rect | None,
+        claims: dict[str, Rect],
+    ) -> str | None:
+        """Reject two semantic targets resolving to the same physical control."""
+
+        if bounds is None:
+            return None
+        for claimed_target, claimed_bounds in claims.items():
+            if claimed_target == target:
+                continue
+            if cls._overlap_of_smaller(bounds, claimed_bounds) >= 0.60:
+                return claimed_target
+        return None
+
     def run(
         self,
         environment: Environment,
@@ -280,12 +443,26 @@ class ExecutionCoordinator:
         progress are always governed by the Goal and Semantic Scene Graph.
         """
         # A successful prior run on the same adapter has populated verified
-        # anchors. Start cheaply; any confidence drop reactivates all sensors.
-        self._set_runtime_structural_fast_path(
-            self._warm_sensor_environment_type is type(environment)
+        # anchors. Screenshot-only episodes still receive one full-frame OCR
+        # refresh for planning; later actions use action-local OCR until a
+        # confidence drop reactivates the complete sensor ensemble.
+        warm_sensors = self._warm_sensor_environment_type is type(environment)
+        focus_setter = getattr(
+            self._affordance_integrator,
+            "set_focus_bounds",
+            None,
         )
+        if callable(focus_setter):
+            focus_setter(None)
         reset_task = bootstrap_task or Task(goal.name, ())
         observation = environment.reset(reset_task, seed)
+        warm_visual_only = bool(
+            warm_sensors
+            and observation.metadata.get("backend") == "access-visual-only"
+        )
+        self._set_runtime_structural_fast_path(
+            warm_sensors and not warm_visual_only
+        )
         start_episode = getattr(self.planner, "start_episode", None)
         structural_future = loops.structural.submit(observation)
         start_future = None
@@ -302,8 +479,20 @@ class ExecutionCoordinator:
             observation,
         )
         world = self._publish_world(structural_snapshot.world_model)
+        if warm_visual_only:
+            self._set_runtime_structural_fast_path(True)
         if start_future is not None:
             start_future.result()
+        verified_anchor_setter = getattr(
+            self.planner,
+            "set_verified_anchor_keys",
+            None,
+        )
+        if callable(verified_anchor_setter):
+            verified_anchor_setter(
+                anchor.semantic_id
+                for anchor in self.controller.perception.anchors.entries()
+            )
         plan = loops.supervisor.call(
             "create-plan",
             self.planner.create_plan,
@@ -318,12 +507,14 @@ class ExecutionCoordinator:
         active_attempts: dict[str, int] = {}
         failed_attempts: dict[str, int] = {}
         pre_hover_observations: dict[str, tuple[Observation, str | None]] = {}
+        anchor_learning_observations: dict[str, Observation] = {}
+        verified_effects: list[Condition] = []
+        claimed_anchor_bounds: dict[str, Rect] = {}
 
         while plan.steps and len(traces) < self.controller.config.max_steps:
             step = plan.steps[0]
             step_key = self._step_key(step)
             graph = world.scene_graph
-            preconditions_satisfied = step.preconditions_satisfied(graph)
             resolved_matches = step.target.resolve_matches(graph)
             resolved = tuple(match.entity for match in resolved_matches)
             observed_target = resolved[0].name if resolved else None
@@ -345,15 +536,21 @@ class ExecutionCoordinator:
                     "unique-structural-candidate",
                 }
             )
+            perception_observed_target = observed_target
+            if (
+                observation.metadata.get("backend") == "access-visual-only"
+                and not graph_grounded
+            ):
+                # Screenshot-only exact matches can be coarse rectangles that
+                # absorbed an entire form's OCR text. They are not independent
+                # semantic support and must not veto a verified anchor.
+                perception_observed_target = None
 
-            recovering = (
-                preconditions_satisfied and recovery_step_key == step_key
-            )
             controller_step = self._controller_step(step, observed_target)
             grounding = self.controller.perception.resolve(
                 observation,
                 controller_step.stable_target,
-                observed_target=observed_target,
+                observed_target=perception_observed_target,
                 semantic_confidence=semantic_confidence,
                 semantic_bounds=(
                     resolved[0].bounds if resolved and graph_grounded else None
@@ -361,6 +558,28 @@ class ExecutionCoordinator:
                 semantic_perception_confidence=semantic_perception_confidence,
                 semantic_role=resolved[0].role if resolved else "control",
             )
+            colliding_target = (
+                self._claimed_anchor_collision(
+                    controller_step.stable_target,
+                    grounding.bounds,
+                    claimed_anchor_bounds,
+                )
+                if not observation.dom
+                else None
+            )
+            anchor_collision = colliding_target is not None
+            if colliding_target is not None:
+                grounding = replace(
+                    grounding,
+                    confidence=0.0,
+                    uncertain=True,
+                    conflicts=tuple(
+                        dict.fromkeys(
+                            (*grounding.conflicts, "visual-anchor-control-collision")
+                        )
+                    ),
+                    reason=f"visual-anchor-collision:{colliding_target}",
+                )
             visual_required_but_untrusted = (
                 self.controller.config.require_visual_anchor_for_fast_path
                 and grounding.visual_confidence
@@ -383,11 +602,20 @@ class ExecutionCoordinator:
                 self._set_runtime_structural_fast_path(False)
                 world = self._analyze(observation, loops)
                 continue
+            preconditions_satisfied = self._preconditions_with_verified_anchor(
+                step,
+                graph,
+                grounding,
+                tuple(verified_effects),
+            )
+            recovering = (
+                preconditions_satisfied and recovery_step_key == step_key
+            )
             blocked = any(
                 graph.blockers_of(entity.entity_id) for entity in resolved
             )
             active_decision = None
-            if not recovering:
+            if not recovering and not anchor_collision:
                 active_decision = self.active_perception.propose(
                     observation,
                     controller_step,
@@ -423,7 +651,11 @@ class ExecutionCoordinator:
             else:
                 decide_kwargs = {
                     "observed_target": observed_target,
-                    "force_deliberate": not preconditions_satisfied or recovering,
+                    "force_deliberate": (
+                        not preconditions_satisfied
+                        or recovering
+                        or anchor_collision
+                    ),
                     "recovery": recovering,
                     "grounding": grounding,
                 }
@@ -446,28 +678,119 @@ class ExecutionCoordinator:
                         **decide_kwargs,
                     )
 
-            command_delivered = loops.reflex.execute(environment, decision.action)
+            advances_step = (
+                decision.action.target_id == controller_step.stable_target
+                and decision.action.kind == step.action
+            )
+            if (
+                not advances_step
+                and decision.path in {
+                    ControlState.DELIBERATE.value,
+                    ControlState.RECOVER.value,
+                }
+                and decision.action.kind in {
+                    ActionType.CLICK,
+                    ActionType.HOVER,
+                    ActionType.SCROLL,
+                    ActionType.WAIT,
+                }
+            ):
+                # System 2 may remove a blocker or inspect state without
+                # completing the current PlanStep. This remains epistemic
+                # even when the plan's ordinary preconditions happen to be
+                # true: whether an overlay is represented as a formal BLOCKS
+                # edge must not turn dismissal into a failed task action.
+                # Treat it as a recovery: its
+                # visible information gain is monitored, the plan does not
+                # advance, and no task anchor is learned or invalidated.
+                decision = replace(decision, epistemic=True)
+            action_observation_bounds = self._action_observation_bounds(decision)
+            anchor_context_bounds = self._visual_anchor_context_bounds(
+                graph,
+                action_observation_bounds,
+            )
+            executed_target_collision = (
+                self._claimed_anchor_collision(
+                    controller_step.stable_target,
+                    action_observation_bounds,
+                    claimed_anchor_bounds,
+                )
+                if not observation.dom
+                else None
+            )
+            if advances_step and step_key not in anchor_learning_observations:
+                # A command may change the pixels successfully while its first
+                # semantic read is inconclusive. Preserve the normal rendering
+                # from before the first attempt so an idempotent retry does not
+                # teach the cache a value-filled or selected-text template.
+                anchor_learning_observations[step_key] = (
+                    self._anchor_learning_observation(
+                        observation,
+                        observed_target,
+                        pre_hover_observations.get(step_key),
+                    )
+                )
+            if executed_target_collision is not None and advances_step:
+                # Validate the final action selected by either System 1 or
+                # System 2. A supervisor repair can differ from the initial
+                # grounding, so the collision guard must sit immediately in
+                # front of the actuator as well as before path selection.
+                # Refusing delivery is recoverable; overwriting an already
+                # verified field is not.
+                decision = replace(
+                    decision,
+                    action=replace(
+                        decision.action,
+                        rationale=(
+                            f"blocked-control-collision:{executed_target_collision}; "
+                            f"{decision.action.rationale}"
+                        ),
+                    ),
+                )
+                command_delivered = False
+            else:
+                command_delivered = loops.reflex.execute(
+                    environment,
+                    decision.action,
+                )
+            focus_setter = getattr(
+                self._affordance_integrator,
+                "set_focus_bounds",
+                None,
+            )
+            if callable(focus_setter):
+                focus_setter(action_observation_bounds)
             monitor_started = time.perf_counter()
             evidence: ActionEvidence | None = None
             next_observation = observation
             next_world = world
             monitor_observations = 0
-            advances_step = (
-                decision.action.target_id == controller_step.stable_target
-                and decision.action.kind == step.action
-            )
             observation_budget = (
                 self.action_monitor.config.max_observations
                 if command_delivered and advances_step
                 else 1
             )
             for sample_index in range(observation_budget):
+                if (
+                    sample_index == 1
+                    and not runtime_fast
+                    and decision.action.kind == ActionType.TYPE
+                ):
+                    # The first cold observation refreshes the complete scene
+                    # graph. If its value read is inconclusive, subsequent
+                    # monitor polls are targeted active perception over the
+                    # already-grounded field; repeating full-screen OCR adds
+                    # seconds without adding relevant evidence. The following
+                    # plan step automatically restores the full ensemble if it
+                    # has no verified anchor of its own.
+                    self._set_runtime_structural_fast_path(True)
                 if sample_index > 0 and self.action_monitor.config.poll_interval_ms:
                     time.sleep(self.action_monitor.config.poll_interval_ms / 1000.0)
                 next_observation = environment.observe()
                 next_world = self._analyze(next_observation, loops)
                 semantic_effect_observed = step.postconditions_satisfied(
-                    next_world.scene_graph
+                    next_world.scene_graph,
+                    focus_bounds=action_observation_bounds,
                 )
                 monitor_observations += 1
                 evidence = self.action_monitor.assess(
@@ -476,11 +799,44 @@ class ExecutionCoordinator:
                     action=decision.action,
                     command_delivered=command_delivered,
                     semantic_effect_observed=semantic_effect_observed,
-                    fallback_bounds=decision.bounds,
+                    fallback_bounds=action_observation_bounds,
                     epistemic=decision.epistemic,
                 )
                 if evidence.accepted:
                     break
+            if (
+                evidence is not None
+                and not evidence.accepted
+                and runtime_fast
+                and command_delivered
+                and advances_step
+            ):
+                # A focused recognizer is intentionally cheap and may miss a
+                # selected or unusually rendered value. Escalate perception,
+                # not reasoning: re-analyse the same post-action screenshot
+                # with the full sensor ensemble before invalidating the anchor
+                # or asking the VLM to repeat an already successful command.
+                self._set_runtime_structural_fast_path(False)
+                if self.action_monitor.config.poll_interval_ms:
+                    time.sleep(
+                        self.action_monitor.config.poll_interval_ms / 1000.0
+                    )
+                next_observation = environment.observe()
+                next_world = self._analyze(next_observation, loops)
+                semantic_effect_observed = step.postconditions_satisfied(
+                    next_world.scene_graph,
+                    focus_bounds=action_observation_bounds,
+                )
+                evidence = self.action_monitor.assess(
+                    observation,
+                    next_observation,
+                    action=decision.action,
+                    command_delivered=command_delivered,
+                    semantic_effect_observed=semantic_effect_observed,
+                    fallback_bounds=action_observation_bounds,
+                    epistemic=decision.epistemic,
+                )
+                monitor_observations += 1
             if evidence is None:  # defensive; config requires at least one sample
                 raise RuntimeError("ActionMonitor produced no evidence")
             monitor_latency_ms = (time.perf_counter() - monitor_started) * 1000.0
@@ -492,11 +848,15 @@ class ExecutionCoordinator:
             if accepted:
                 # Supervisor evidence takes precedence and works even when the
                 # planner query could not resolve the target before acting.
-                anchor_observation = self._anchor_learning_observation(
-                    observation,
-                    observed_target,
-                    pre_hover_observations.pop(step_key, None),
+                anchor_observation = anchor_learning_observations.pop(
+                    step_key,
+                    self._anchor_learning_observation(
+                        observation,
+                        observed_target,
+                        pre_hover_observations.get(step_key),
+                    ),
                 )
+                pre_hover_observations.pop(step_key, None)
                 learn_args = (
                     controller_step.stable_target,
                     anchor_observation,
@@ -516,19 +876,31 @@ class ExecutionCoordinator:
                         self.controller.learn_verified_action,
                         *learn_args,
                         source=decision.path,
+                        context_bounds=anchor_context_bounds,
                     )
                 else:
                     learned = loops.reflex.decide(
                         self.controller.learn_verified_action,
                         *learn_args,
                         source=decision.path,
+                        context_bounds=anchor_context_bounds,
                     )
                 if learned is not None:
                     anchor_updated = True
                     anchor_version = learned.version
+                    if warm_sensors:
+                        # A verified repair closes the active-perception
+                        # exception. Re-arm the cheap schedule immediately;
+                        # another stale anchor will independently reopen the
+                        # full sensor ensemble on the next step.
+                        self._set_runtime_structural_fast_path(True)
                 recovery_step_key = None
                 active_attempts.pop(step_key, None)
                 failed_attempts.pop(step_key, None)
+                if advances_step and action_observation_bounds is not None:
+                    claimed_anchor_bounds[controller_step.stable_target] = (
+                        action_observation_bounds
+                    )
             elif decision.epistemic:
                 # Epistemic actions deliberately do not advance the plan,
                 # invalidate anchors, or force recovery. Their new observation
@@ -602,8 +974,16 @@ class ExecutionCoordinator:
             observation = next_observation
             world = next_world
             if accepted:
+                # Keep an auditable semantic-effect ledger. Screenshot-only
+                # perception is action-focused and need not expose every prior
+                # field value in one later frame. Each entry was independently
+                # accepted by ActionMonitor before it is retained here.
+                verified_effects.extend(step.postconditions)
                 plan = plan.advance()
-                if plan.complete and not plan.goal_satisfied(world.scene_graph):
+                if plan.complete and not plan.goal_satisfied(
+                    world.scene_graph,
+                    tuple(verified_effects),
+                ):
                     replan = getattr(self.planner, "replan", None)
                     if callable(replan):
                         plan = loops.supervisor.call(
@@ -656,10 +1036,14 @@ class ExecutionCoordinator:
                     failed_attempts.clear()
                     active_attempts.clear()
                     pre_hover_observations.clear()
+                    anchor_learning_observations.clear()
                     if observer is not None:
                         observer.plan_created(plans_created, plan)
 
-        success = plan.goal_satisfied(world.scene_graph)
+        success = plan.goal_satisfied(
+            world.scene_graph,
+            tuple(verified_effects),
+        )
         if success:
             self._warm_sensor_environment_type = type(environment)
         elif self._warm_sensor_environment_type is type(environment):
@@ -679,3 +1063,21 @@ class ExecutionCoordinator:
             final_plan=plan,
             traces=tuple(traces),
         )
+    @staticmethod
+    def _action_observation_bounds(decision: ActionDecision):
+        """Return the control rectangle that actually received the command.
+
+        Semantic grounding may initially resolve a synthesized field-group
+        container.  A deliberative supervisor can then descend to a concrete
+        actionable child and records that correction as ``grounding_repair``.
+        Action-local perception and monitoring must observe the executed child,
+        not the broader pre-repair query rectangle.
+        """
+
+        repair = decision.action.grounding_repair
+        if (
+            repair is not None
+            and repair.semantic_target == decision.action.target_id
+        ):
+            return repair.bounds
+        return decision.bounds

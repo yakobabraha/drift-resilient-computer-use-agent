@@ -110,7 +110,7 @@ class DOMTransducer:
 class AnchorCache:
     """Versioned visual memory using zero-normalised template matching."""
 
-    FORMAT_VERSION = 1
+    FORMAT_VERSION = 3
 
     def __init__(self, config: AgentConfig):
         self.config = config
@@ -123,6 +123,10 @@ class AnchorCache:
 
     def get(self, semantic_id: str) -> Anchor | None:
         return self._anchors.get(semantic_id)
+
+    def entries(self) -> tuple[Anchor, ...]:
+        """Return a stable read-only snapshot for diagnostics and evaluation."""
+        return tuple(self._anchors[key] for key in sorted(self._anchors))
 
     @property
     def invalidations(self) -> dict[str, str]:
@@ -137,17 +141,54 @@ class AnchorCache:
         confidence: float = 1.0,
         source: str = "verified-action",
         replace: bool = False,
+        context_bounds: Rect | None = None,
+        mask_action_interior: bool | None = None,
+        require_semantic_context: bool | None = None,
     ) -> Anchor | None:
-        crop = self._crop(screenshot, bounds, self.config.template_padding)
+        existing = self._anchors.get(semantic_id)
+        if mask_action_interior is None:
+            mask_action_interior = bool(
+                existing is not None and existing.mask_action_interior
+            )
+        if require_semantic_context is None:
+            require_semantic_context = bool(
+                existing is not None and existing.require_semantic_context
+            )
+        if context_bounds is None and existing is not None:
+            # Focus-only warm perception may omit the original label/group.
+            # Project the already learned contextual window around the newly
+            # verified action rather than degrading back to a generic textbox
+            # crop.
+            reference_bounds = Rect(
+                bounds.x - existing.action_offset_x,
+                bounds.y - existing.action_offset_y,
+                existing.template.shape[1],
+                existing.template.shape[0],
+            )
+            padding = 0
+        else:
+            reference_bounds = context_bounds or bounds
+            padding = self.config.template_padding
+        crop, crop_bounds = self._crop_with_bounds(
+            screenshot,
+            reference_bounds,
+            padding,
+        )
         if crop.size == 0 or float(crop.std()) < self.config.min_template_variance:
             return None
+        action_offset_x = bounds.x - crop_bounds.x
+        action_offset_y = bounds.y - crop_bounds.y
         version = self._versions.get(semantic_id, 0) + 1
-        anchor = self._anchors.get(semantic_id)
+        anchor = existing
         if anchor is None or anchor.template.shape != crop.shape:
             anchor = Anchor(
                 semantic_id=semantic_id,
                 template=crop.copy(),
                 last_bounds=bounds,
+                action_offset_x=action_offset_x,
+                action_offset_y=action_offset_y,
+                mask_action_interior=mask_action_interior,
+                require_semantic_context=require_semantic_context,
                 observations=1,
                 version=version,
                 confidence=confidence,
@@ -160,21 +201,37 @@ class AnchorCache:
             # not another noisy sample of the old layout. Retaining 80% of a
             # stale template prevented the repaired anchor from qualifying on
             # the next unchanged episode.
-            anchor.template = crop.copy()
-            anchor.last_bounds = bounds
-            anchor.observations += 1
-            anchor.version = version
-            anchor.confidence = confidence
-            anchor.source = source
-            anchor.updated_at = time.time()
+            anchor = Anchor(
+                semantic_id=semantic_id,
+                template=crop.copy(),
+                last_bounds=bounds,
+                action_offset_x=action_offset_x,
+                action_offset_y=action_offset_y,
+                mask_action_interior=mask_action_interior,
+                require_semantic_context=require_semantic_context,
+                observations=anchor.observations + 1,
+                version=version,
+                confidence=confidence,
+                source=source,
+                updated_at=time.time(),
+            )
+            self._anchors[semantic_id] = anchor
         else:
-            anchor.template = (0.8 * anchor.template + 0.2 * crop).astype(np.uint8)
-            anchor.last_bounds = bounds
-            anchor.observations += 1
-            anchor.version = version
-            anchor.confidence = confidence
-            anchor.source = source
-            anchor.updated_at = time.time()
+            anchor = Anchor(
+                semantic_id=semantic_id,
+                template=(0.8 * anchor.template + 0.2 * crop).astype(np.uint8),
+                last_bounds=bounds,
+                action_offset_x=action_offset_x,
+                action_offset_y=action_offset_y,
+                mask_action_interior=mask_action_interior,
+                require_semantic_context=require_semantic_context,
+                observations=anchor.observations + 1,
+                version=version,
+                confidence=confidence,
+                source=source,
+                updated_at=time.time(),
+            )
+            self._anchors[semantic_id] = anchor
         self._versions[semantic_id] = version
         self._invalidation_reasons.pop(semantic_id, None)
         return anchor
@@ -209,6 +266,12 @@ class AnchorCache:
                         anchor.last_bounds.width,
                         anchor.last_bounds.height,
                     ],
+                    "action_offset": [
+                        anchor.action_offset_x,
+                        anchor.action_offset_y,
+                    ],
+                    "mask_action_interior": anchor.mask_action_interior,
+                    "require_semantic_context": anchor.require_semantic_context,
                     "observations": anchor.observations,
                     "version": anchor.version,
                     "confidence": anchor.confidence,
@@ -251,15 +314,26 @@ class AnchorCache:
         cache = cls(config)
         with np.load(source, allow_pickle=False) as payload:
             manifest = json.loads(str(payload["manifest"].item()))
-            if manifest.get("format_version") != cls.FORMAT_VERSION:
+            format_version = int(manifest.get("format_version", 1))
+            if format_version not in {1, 2, cls.FORMAT_VERSION}:
                 raise ValueError("unsupported anchor-cache format version")
             for entry in manifest.get("anchors", []):
                 bounds = Rect(*(int(value) for value in entry["last_bounds"]))
                 semantic_id = str(entry["semantic_id"])
+                default_offset = [config.template_padding, config.template_padding]
+                raw_offset = entry.get("action_offset", default_offset)
                 anchor = Anchor(
                     semantic_id=semantic_id,
                     template=np.asarray(payload[entry["template_key"]]).copy(),
                     last_bounds=bounds,
+                    action_offset_x=int(raw_offset[0]),
+                    action_offset_y=int(raw_offset[1]),
+                    mask_action_interior=bool(
+                        entry.get("mask_action_interior", False)
+                    ),
+                    require_semantic_context=bool(
+                        entry.get("require_semantic_context", False)
+                    ),
                     observations=int(entry["observations"]),
                     version=int(entry["version"]),
                     confidence=float(entry["confidence"]),
@@ -277,7 +351,11 @@ class AnchorCache:
             }
         return cache
 
-    def locate(self, semantic_id: str, screenshot: np.ndarray) -> AnchorMatch:
+    def locate(
+        self,
+        semantic_id: str,
+        screenshot: np.ndarray,
+    ) -> AnchorMatch:
         anchor = self._anchors.get(semantic_id)
         if anchor is None:
             return AnchorMatch(semantic_id, None, 0.0, "cache-miss")
@@ -285,11 +363,23 @@ class AnchorCache:
         height, width = screenshot.shape[:2]
         radius = self.config.template_search_radius
         expected = anchor.last_bounds
+        expected_template = Rect(
+            expected.x - anchor.action_offset_x,
+            expected.y - anchor.action_offset_y,
+            template.shape[1],
+            template.shape[0],
+        ).clamp(width, height)
         # Most enterprise layouts remain stable between repeated runs. Check
         # the last verified location in O(template size) before paying for a
-        # regional search. A low score still falls back to relocation repair.
-        direct = self._crop(screenshot, expected, self.config.template_padding)
-        direct_score = self._similarity(direct, template)
+        # regional search. A low score still receives a bounded visual search;
+        # a larger relocation is deliberately left to System 2 re-anchoring.
+        direct = self._crop(screenshot, expected_template, 0)
+        comparison_mask = self._comparison_mask(anchor)
+        direct_score = self._similarity(
+            direct,
+            template,
+            mask=comparison_mask,
+        )
         if direct_score >= self.config.anchor_direct_match_threshold:
             return AnchorMatch(
                 semantic_id,
@@ -298,21 +388,39 @@ class AnchorCache:
                 "cached-template-direct",
             )
         search = Rect(
-            expected.x - radius,
-            expected.y - radius,
-            expected.width + 2 * radius,
-            expected.height + 2 * radius,
+            expected_template.x - radius,
+            expected_template.y - radius,
+            expected_template.width + 2 * radius,
+            expected_template.height + 2 * radius,
         ).clamp(width, height)
         region = screenshot[search.y : search.y + search.height, search.x : search.x + search.width]
-        score, offset = self._match(region, template)
+        score, offset = self._match(
+            region,
+            template,
+            mask=comparison_mask,
+        )
         if offset is None:
             return AnchorMatch(semantic_id, None, 0.0, "template-too-large")
         x, y = offset
-        bounds = Rect(search.x + x, search.y + y, template.shape[1], template.shape[0])
+        bounds = Rect(
+            search.x + x + anchor.action_offset_x,
+            search.y + y + anchor.action_offset_y,
+            expected.width,
+            expected.height,
+        ).clamp(width, height)
         return AnchorMatch(semantic_id, bounds, score, "cached-template")
 
     @staticmethod
     def _crop(image: np.ndarray, bounds: Rect, padding: int) -> np.ndarray:
+        crop, _rect = AnchorCache._crop_with_bounds(image, bounds, padding)
+        return crop
+
+    @staticmethod
+    def _crop_with_bounds(
+        image: np.ndarray,
+        bounds: Rect,
+        padding: int,
+    ) -> tuple[np.ndarray, Rect]:
         height, width = image.shape[:2]
         rect = Rect(
             bounds.x - padding,
@@ -320,7 +428,10 @@ class AnchorCache:
             bounds.width + 2 * padding,
             bounds.height + 2 * padding,
         ).clamp(width, height)
-        return image[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width]
+        return (
+            image[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width],
+            rect,
+        )
 
     @staticmethod
     def _gray(image: np.ndarray) -> np.ndarray:
@@ -328,12 +439,51 @@ class AnchorCache:
             return image.mean(axis=2, dtype=np.float32)
         return image.astype(np.float32, copy=False)
 
+    @staticmethod
+    def _comparison_mask(anchor: Anchor) -> np.ndarray | None:
+        if not anchor.mask_action_interior:
+            return None
+        height, width = anchor.template.shape[:2]
+        mask = np.ones((height, width), dtype=bool)
+        # TYPE controls are visually interchangeable in screenshot-only forms.
+        # In that mode mask the *whole* actionable control, including its
+        # common border, so the match is earned by semantic context (label,
+        # column header, row/container layout). A field-only crop then has no
+        # discriminating pixels and safely escalates. Hybrid DOM/UIA runs keep
+        # the border because their independent structural identity already
+        # disambiguates the control and the border improves match stability.
+        inset = 0 if anchor.require_semantic_context else 2
+        left = max(0, anchor.action_offset_x + inset)
+        top = max(0, anchor.action_offset_y + inset)
+        right = min(
+            width,
+            anchor.action_offset_x + anchor.last_bounds.width - inset,
+        )
+        bottom = min(
+            height,
+            anchor.action_offset_y + anchor.last_bounds.height - inset,
+        )
+        if right > left and bottom > top:
+            mask[top:bottom, left:right] = False
+        return mask
+
     @classmethod
-    def _similarity(cls, candidate: np.ndarray, template: np.ndarray) -> float:
+    def _similarity(
+        cls,
+        candidate: np.ndarray,
+        template: np.ndarray,
+        *,
+        mask: np.ndarray | None = None,
+    ) -> float:
         if candidate.shape != template.shape or candidate.size == 0:
             return 0.0
         candidate_f = cls._gray(candidate).astype(np.float64, copy=False)
         template_f = cls._gray(template).astype(np.float64, copy=False)
+        if mask is not None:
+            if mask.shape != candidate_f.shape or not np.any(mask):
+                return 0.0
+            candidate_f = candidate_f[mask]
+            template_f = template_f[mask]
         candidate_f = candidate_f - candidate_f.mean()
         template_f = template_f - template_f.mean()
         denominator = float(np.linalg.norm(candidate_f) * np.linalg.norm(template_f))
@@ -343,7 +493,13 @@ class AnchorCache:
         return max(0.0, min(1.0, (correlation + 1.0) / 2.0))
 
     @classmethod
-    def _match(cls, region: np.ndarray, template: np.ndarray) -> tuple[float, tuple[int, int] | None]:
+    def _match(
+        cls,
+        region: np.ndarray,
+        template: np.ndarray,
+        *,
+        mask: np.ndarray | None = None,
+    ) -> tuple[float, tuple[int, int] | None]:
         """Vectorized zero-normalized cross-correlation over a search region."""
         region = cls._gray(region).astype(np.float64, copy=False)
         template = cls._gray(template).astype(np.float64, copy=False)
@@ -351,7 +507,17 @@ class AnchorCache:
         th, tw = template.shape
         if th > rh or tw > rw:
             return 0.0, None
-        template_f = template - template.mean()
+        if mask is not None:
+            if mask.shape != template.shape or not np.any(mask):
+                return 0.0, None
+            mask_f = mask.astype(np.float64)
+            count = float(mask_f.sum())
+            template_mean = float((template * mask_f).sum() / count)
+            template_f = (template - template_mean) * mask_f
+        else:
+            mask_f = None
+            count = float(th * tw)
+            template_f = template - template.mean()
         template_norm = float(np.linalg.norm(template_f))
         if template_norm < 1e-6:
             return 0.0, None
@@ -367,24 +533,36 @@ class AnchorCache:
         )
         numerator = correlation[th - 1 : rh, tw - 1 : rw]
 
-        integral = np.pad(region.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
-        squared = region * region
-        integral_squared = np.pad(
-            squared.cumsum(0).cumsum(1),
-            ((1, 0), (1, 0)),
-        )
-
-        def window_sum(table: np.ndarray) -> np.ndarray:
-            return (
-                table[th:, tw:]
-                - table[:-th, tw:]
-                - table[th:, :-tw]
-                + table[:-th, :-tw]
+        if mask_f is None:
+            integral = np.pad(region.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+            squared = region * region
+            integral_squared = np.pad(
+                squared.cumsum(0).cumsum(1),
+                ((1, 0), (1, 0)),
             )
 
-        count = float(th * tw)
-        sums = window_sum(integral)
-        sum_squares = window_sum(integral_squared)
+            def window_sum(table: np.ndarray) -> np.ndarray:
+                return (
+                    table[th:, tw:]
+                    - table[:-th, tw:]
+                    - table[th:, :-tw]
+                    + table[:-th, :-tw]
+                )
+
+            sums = window_sum(integral)
+            sum_squares = window_sum(integral_squared)
+        else:
+            mask_fft = np.fft.rfft2(np.flip(mask_f, axis=(0, 1)), shape)
+            sums_full = np.fft.irfft2(
+                np.fft.rfft2(region, shape) * mask_fft,
+                shape,
+            )
+            squared_sums_full = np.fft.irfft2(
+                np.fft.rfft2(region * region, shape) * mask_fft,
+                shape,
+            )
+            sums = sums_full[th - 1 : rh, tw - 1 : rw]
+            sum_squares = squared_sums_full[th - 1 : rh, tw - 1 : rw]
         variance_sum = np.maximum(sum_squares - (sums * sums / count), 0.0)
         denominator = np.sqrt(variance_sum) * template_norm
         scores = np.full_like(numerator, -1.0, dtype=np.float64)
@@ -450,24 +628,73 @@ class HybridPerception:
                 >= structural.structural_confidence
             ):
                 structural = graph_structural
-        visual = self.anchors.locate(target, observation.screenshot)
         structural_confidence = structural.structural_confidence if structural else 0.0
+        structural_is_meaningful = bool(
+            structural
+            and (
+                structural.source_id == "semantic-scene-graph"
+                or structural.structural_confidence
+                >= self.config.min_structural_fusion_confidence
+                or structural.uncertain
+                or structural.conflicts
+            )
+        )
+        visual = self.anchors.locate(
+            target,
+            observation.screenshot,
+        )
         visual_confidence = visual.confidence
 
-        if structural and visual.bounds:
+        if structural_is_meaningful and structural and visual.bounds:
             distance = np.linalg.norm(np.array(structural.bounds.center) - np.array(visual.bounds.center))
             scale = max(structural.bounds.width, structural.bounds.height, 1)
-            agreement = float(np.exp(-distance / scale))
-            confidence = (
+            # A semantic hierarchy node may represent the complete labelled
+            # field group while its cached anchor represents only the input
+            # rectangle.  Containment is corroboration, not spatial drift.
+            # Apply the distance veto only when the rectangles genuinely
+            # point to different regions.
+            left = max(structural.bounds.x, visual.bounds.x)
+            top = max(structural.bounds.y, visual.bounds.y)
+            right = min(
+                structural.bounds.x + structural.bounds.width,
+                visual.bounds.x + visual.bounds.width,
+            )
+            bottom = min(
+                structural.bounds.y + structural.bounds.height,
+                visual.bounds.y + visual.bounds.height,
+            )
+            intersection = max(0, right - left) * max(0, bottom - top)
+            smaller_area = min(
+                structural.bounds.width * structural.bounds.height,
+                visual.bounds.width * visual.bounds.height,
+            )
+            overlap_of_smaller = intersection / max(1, smaller_area)
+            agreement = (
+                1.0
+                if overlap_of_smaller >= 0.75
+                else float(np.exp(-distance / scale))
+            )
+            weighted_confidence = (
                 self.config.structural_weight * structural_confidence
                 + self.config.visual_weight * visual_confidence
+            )
+            # Corroborating evidence must not make a verified anchor less
+            # trustworthy merely because OCR relation confidence is
+            # numerically conservative. Spatial disagreement still applies
+            # as a multiplicative veto, while a stronger structural modality
+            # can improve a weaker visual match.
+            confidence = max(
+                visual_confidence,
+                weighted_confidence,
             ) * agreement
             bounds = visual.bounds if visual_confidence >= structural_confidence else structural.bounds
             reason = "visual-structural-fusion"
         elif visual.bounds:
             # A verified cached anchor is the complete System-1 signal, not a
-            # partially weighted multimodal vote.  It must be able to cross τ
-            # even when DOM/UIA is absent.
+            # partially weighted multimodal vote. It must be able to cross τ
+            # when DOM/UIA is absent or the only competing OCR/UI candidate is
+            # too weak to carry semantic meaning. Strong disagreement still
+            # takes the fusion branch above and therefore forces escalation.
             confidence = visual_confidence
             bounds = visual.bounds
             reason = "visual-only"
@@ -501,6 +728,9 @@ class HybridPerception:
         confidence: float = 1.0,
         source: str = "verified-action",
         replace: bool = False,
+        context_bounds: Rect | None = None,
+        mask_action_interior: bool | None = None,
+        require_semantic_context: bool | None = None,
     ) -> Anchor | None:
         return self.anchors.learn(
             target,
@@ -509,4 +739,7 @@ class HybridPerception:
             confidence=confidence,
             source=source,
             replace=replace,
+            context_bounds=context_bounds,
+            mask_action_interior=mask_action_interior,
+            require_semantic_context=require_semantic_context,
         )

@@ -258,6 +258,18 @@ class SemanticEntityResolver:
             if best.confidence >= self.threshold:
                 scored.append(best)
 
+        # For text-entry controls, a synthesized LABELS edge is stronger
+        # addressing evidence than an OCR-named edge rectangle. The latter
+        # may simply be the visible label itself, while the relation explicitly
+        # identifies the neighbouring control that accepts input.
+        if (role or "").casefold() in {"textbox", "combobox", "spinbutton"}:
+            relational = [
+                match
+                for match in scored
+                if match.source.startswith("graph-label")
+            ]
+            if relational:
+                scored = relational
         scored.sort(
             key=lambda match: (
                 -match.confidence,

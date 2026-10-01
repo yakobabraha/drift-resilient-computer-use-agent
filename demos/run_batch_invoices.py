@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 
@@ -53,7 +54,14 @@ class BatchConsoleObserver:
             print(f"    completion evidence: {evidence}", flush=True)
 
     def attempt_completed(self, trace: PlanExecutionTrace) -> None:
-        state = "verified" if trace.accepted else "not verified"
+        if trace.epistemic_action:
+            state = (
+                "recovery-effect observed"
+                if trace.information_gain_observed
+                else "recovery produced no information gain"
+            )
+        else:
+            state = "verified" if trace.accepted else "not verified"
         anchor = (
             f"anchor=v{trace.anchor_version}"
             if trace.anchor_version is not None
@@ -129,6 +137,18 @@ def _parser() -> argparse.ArgumentParser:
         default=os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6"),
     )
     parser.add_argument(
+        "--reasoning-effort",
+        choices=("minimal", "low", "medium", "high"),
+        default="medium",
+        help="Reasoning effort used by both planning and visual recovery.",
+    )
+    parser.add_argument(
+        "--image-detail",
+        choices=("low", "high", "auto"),
+        default="high",
+        help="Screenshot detail used only for visual recovery calls.",
+    )
+    parser.add_argument(
         "--offline",
         action="store_true",
         help=(
@@ -159,6 +179,12 @@ def _parser() -> argparse.ArgumentParser:
         help="Gradio endpoint used only with --ui-detector omniparser.",
     )
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional JSON file for machine-readable evaluation results.",
+    )
     parser.add_argument(
         "--fail-fast",
         action="store_true",
@@ -212,13 +238,22 @@ def main() -> int:
 
     base_planner = OpenAIGeneralPlanner(
         model=args.model,
-        config=GeneralPlannerConfig(reuse_validated_plans=False),
+        config=GeneralPlannerConfig(
+            reuse_validated_plans=False,
+            reasoning_effort=args.reasoning_effort,
+        ),
     )
     planner = ReusablePlanTemplatePlanner(base_planner)
-    reasoner = OpenAIVisionReasoner(model=args.model)
+    reasoner = OpenAIVisionReasoner(
+        model=args.model,
+        reasoning_effort=args.reasoning_effort,
+        image_detail=args.image_detail,
+    )
     threshold = args.threshold
     if threshold is None:
-        threshold = 0.72
+        # Paper-faithful prior. The final thesis value is selected on held-out
+        # calibration seeds and can always be overridden with --threshold.
+        threshold = 0.90
     try:
         perception_sensors = build_hybrid_sensor_suite(
             structural_only=args.structural_only,
@@ -286,6 +321,10 @@ def main() -> int:
         + (" (ablation)" if args.structural_only else " (adaptive)")
     )
     print("Mode: one foundation model with planning and visual-recovery roles")
+    print(
+        f"Model settings: reasoning={args.reasoning_effort}, "
+        f"recovery-image-detail={args.image_detail}"
+    )
     print("Planner: application-independent OpenAIGeneralPlanner")
     print("Planner input: natural-language instruction + perceived scene graph only")
     print("Batch policy: plan once, then bind new record values to the verified template")
@@ -342,6 +381,75 @@ def main() -> int:
         f"misses={planner.template_cache_misses}, "
         f"invalidations={planner.template_invalidations}"
     )
+    if args.output is not None:
+        payload = {
+            "system": "hierarchical-hybrid",
+            "model": args.model,
+            "reasoning_effort": args.reasoning_effort,
+            "image_detail": args.image_detail,
+            "seed": args.seed,
+            "threshold": threshold,
+            "require_visual_anchor_for_fast_path": paper_faithful_anchors,
+            "planner_calls": planner.calls,
+            "planner_input_tokens": planner.input_tokens,
+            "planner_output_tokens": planner.output_tokens,
+            "planner_validation_rejections": planner.validation_failures,
+            "vlm_recovery_calls": reasoner.calls,
+            "vlm_input_tokens": reasoner.input_tokens,
+            "vlm_output_tokens": reasoner.output_tokens,
+            "plan_template_hits": planner.template_cache_hits,
+            "plan_template_misses": planner.template_cache_misses,
+            "plan_template_invalidations": planner.template_invalidations,
+            "records": [
+                {
+                    "position": entry.item.position,
+                    "invoice_number": entry.item.invoice_number,
+                    "condition": drift_schedule.label_for(entry.item.position),
+                    "success": entry.success,
+                    "wall_clock_ms": entry.wall_clock_ms,
+                    "error": entry.error,
+                    "safety_events": list(entry.safety_events),
+                    "plans_created": (
+                        entry.execution.plans_created if entry.execution else None
+                    ),
+                    "actions": [
+                        {
+                            "attempt": trace.attempt,
+                            "plan_revision": trace.plan_revision,
+                            "plan_step_id": trace.plan_step_id,
+                            "action": trace.action.kind.value,
+                            "path": trace.path,
+                            "confidence": trace.confidence,
+                            "structural_confidence": trace.structural_confidence,
+                            "visual_anchor_confidence": trace.visual_anchor_confidence,
+                            "grounding_reason": trace.grounding_reason,
+                            "semantic_grounding_source": trace.semantic_grounding_source,
+                            "semantic_grounding_evidence": trace.semantic_grounding_evidence,
+                            "action_rationale": trace.action.rationale,
+                            "preconditions_satisfied": trace.preconditions_satisfied,
+                            "command_delivered": trace.command_delivered,
+                            "visual_response_observed": trace.visual_response_observed,
+                            "semantic_effect_observed": trace.semantic_effect_observed,
+                            "information_gain_observed": trace.information_gain_observed,
+                            "epistemic_action": trace.epistemic_action,
+                            "accepted": trace.accepted,
+                            "failure_category": trace.failure_category,
+                            "anchor_invalidated": trace.anchor_invalidated,
+                            "anchor_updated": trace.anchor_updated,
+                            "anchor_version": trace.anchor_version,
+                            "perturbed": trace.perturbed,
+                            "decision_latency_ms": trace.latency_ms,
+                            "monitor_latency_ms": trace.monitor_latency_ms,
+                        }
+                        for trace in (entry.execution.traces if entry.execution else ())
+                    ],
+                }
+                for entry in result.entries
+            ],
+        }
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"Results: {args.output.resolve()}")
     return 0 if result.success else 1
 
 

@@ -104,6 +104,42 @@ def test_verified_template_rebinds_steps_and_semantic_conditions() -> None:
     assert "verified-template" in rebound.planner_name
 
 
+def test_reused_click_uses_exact_verified_effect_for_paraphrased_guard() -> None:
+    source = _plan("FIRST-1")
+    field_effect = source.steps[0].postconditions[0]
+    paraphrased_guard = Condition(
+        ConditionKind.NAME_CONTAINS,
+        field_effect.query,
+        expected_value="filled",
+        description="Reference field is filled",
+    )
+    save = EntityQuery("record.save", entity_id="save", description="Save")
+    intrinsic_guard = Condition(ConditionKind.ENABLED, save)
+    source = Plan(
+        source.goal,
+        source.steps
+        + (
+            PlanStep(
+                "save-record",
+                ActionType.CLICK,
+                save,
+                preconditions=(paraphrased_guard, intrinsic_guard),
+                postconditions=(Condition(ConditionKind.NOT_EXISTS, save),),
+            ),
+        ),
+        source.planner_name,
+        source.goal_conditions,
+    )
+    template = VerifiedPlanTemplate.compile(source, {"reference": "FIRST-1"})
+
+    rebound = template.bind(_goal("SECOND-2"), {"reference": "SECOND-2"})
+
+    click_guards = rebound.steps[1].preconditions
+    assert click_guards[0].kind == ConditionKind.PROPERTY_EQUALS
+    assert click_guards[0].expected_value == "SECOND-2"
+    assert intrinsic_guard in click_guards
+
+
 def test_template_compilation_rejects_ambiguous_record_values() -> None:
     with pytest.raises(PlanTemplateError, match="exactly one"):
         VerifiedPlanTemplate.compile(

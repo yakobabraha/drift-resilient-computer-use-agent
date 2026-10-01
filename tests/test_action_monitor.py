@@ -65,6 +65,36 @@ def test_command_success_without_visible_reaction_is_rejected() -> None:
     assert evidence.failure_category == "no-visible-ui-response"
 
 
+def test_idempotent_type_accepts_exact_semantic_value_without_pixel_delta() -> None:
+    before, after = _images()
+    evidence = ActionMonitor().assess(
+        _observation(before),
+        _observation(after),
+        action=Action(ActionType.TYPE, "Customer ID", TARGET.center, "ALFKI"),
+        command_delivered=True,
+        semantic_effect_observed=True,
+    )
+
+    assert not evidence.visual_response_observed
+    assert evidence.semantic_effect_observed
+    assert evidence.accepted
+    assert evidence.failure_category is None
+
+
+def test_idempotent_type_still_requires_successful_delivery() -> None:
+    before, after = _images()
+    evidence = ActionMonitor().assess(
+        _observation(before),
+        _observation(after),
+        action=Action(ActionType.TYPE, "Customer ID", TARGET.center, "ALFKI"),
+        command_delivered=False,
+        semantic_effect_observed=True,
+    )
+
+    assert not evidence.accepted
+    assert evidence.failure_category == "command-not-delivered"
+
+
 def test_visible_wrong_effect_is_classified_as_semantic_failure() -> None:
     before, after = _images(elsewhere_changed=True)
     evidence = ActionMonitor().assess(

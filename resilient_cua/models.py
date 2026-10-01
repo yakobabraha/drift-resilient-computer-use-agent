@@ -157,6 +157,16 @@ class Anchor:
     semantic_id: str
     template: np.ndarray
     last_bounds: Rect
+    # Offset from the contextual template's top-left corner to the precise
+    # actionable control. A contextual template may include a nearby label or
+    # row while actions must still target only the input/button itself.
+    action_offset_x: int = 0
+    action_offset_y: int = 0
+    mask_action_interior: bool = False
+    # Screenshot-only TYPE controls have no independent DOM/UIA identity.
+    # Their cached match must therefore be earned by label/layout context,
+    # not by a generic textbox frame shared with neighbouring fields.
+    require_semantic_context: bool = False
     observations: int = 1
     version: int = 1
     confidence: float = 1.0

@@ -481,6 +481,131 @@ def test_anchor_identity_does_not_change_with_planner_context_wording() -> None:
     assert contextual.anchor_key == context_free.anchor_key == "order.customer"
 
 
+def test_blank_model_observed_name_uses_semantic_label_grounding() -> None:
+    query = EntityQuery(
+        "order.customer",
+        kind=HierarchyNodeKind.CONTROL,
+        role="textbox",
+        observed_name="   ",
+        description="Customer ID field",
+    )
+
+    matches = query.resolve_matches(_masked_access_graph())
+
+    assert query.observed_name is None
+    assert matches[0].entity.entity_id == "access-opaque-input-8"
+    assert matches[0].source != "exact-query"
+
+
+def test_visual_text_entry_prefers_label_relation_over_named_edge_box() -> None:
+    graph = _masked_access_graph()
+    entities = dict(graph.entities)
+    entities["label-shaped-edge-box"] = SceneEntity(
+        "label-shaped-edge-box",
+        HierarchyNodeKind.CONTROL,
+        "textbox",
+        "Customer ID",
+        Rect(40, 60, 80, 20),
+        True,
+        None,
+        {"perception-sources": "edge-ui-detector,rapidocr"},
+        0.9,
+    )
+    graph = SemanticSceneGraph(entities, graph.relations, graph.root_id)
+    query = EntityQuery(
+        "order.customer",
+        kind=HierarchyNodeKind.CONTROL,
+        role="textbox",
+        observed_name="Customer ID",
+        description="Customer ID field",
+    )
+
+    matches = query.resolve_matches(graph)
+
+    assert matches[0].entity.entity_id == "access-opaque-input-8"
+    assert matches[0].source.startswith("graph-label")
+
+
+def test_postconditions_accept_exact_or_numeric_independent_ocr_candidates() -> None:
+    graph = _graph()
+    entities = dict(graph.entities)
+    entities["project-name"] = replace(
+        entities["project-name"],
+        properties={
+            "value": "Customer ID",
+            "value-candidates": '["ALFKI", "Customer ID", "$18.00"]',
+        },
+    )
+    graph = SemanticSceneGraph(entities, graph.relations, graph.root_id)
+    query = EntityQuery("project.name", entity_id="project-name")
+
+    assert Condition(
+        ConditionKind.PROPERTY_EQUALS,
+        query,
+        property_name="value",
+        expected_value="ALFKI",
+    ).evaluate(graph)
+    assert Condition(
+        ConditionKind.NUMERIC_EQUALS,
+        query,
+        property_name="value",
+        expected_value="18",
+    ).evaluate(graph)
+    assert not Condition(
+        ConditionKind.PROPERTY_EQUALS,
+        query,
+        property_name="value",
+        expected_value="1",
+    ).evaluate(graph)
+
+
+def test_postcondition_correlates_active_ocr_from_overlapping_changed_frame() -> None:
+    graph = _graph()
+    entities = dict(graph.entities)
+    entities["project-name"] = replace(
+        entities["project-name"],
+        bounds=Rect(30, 25, 100, 30),
+        properties={"value": "Project name"},
+    )
+    entities["active-inner-frame"] = SceneEntity(
+        "active-inner-frame",
+        HierarchyNodeKind.CONTROL,
+        "textbox",
+        "",
+        Rect(31, 26, 98, 45),
+        True,
+        None,
+        {
+            "value": "ALFKI",
+            "value-candidates": '["ALFKI"]',
+            "active-perception-bounds": "30,25,100,30",
+        },
+    )
+    graph = SemanticSceneGraph(entities, graph.relations, graph.root_id)
+    condition = Condition(
+        ConditionKind.PROPERTY_EQUALS,
+        EntityQuery("project.name", entity_id="project-name"),
+        property_name="value",
+        expected_value="ALFKI",
+    )
+
+    assert condition.evaluate(graph)
+
+    unrelated = replace(
+        entities["active-inner-frame"],
+        properties={
+            **entities["active-inner-frame"].properties,
+            "active-perception-bounds": "150,80,30,20",
+        },
+    )
+    graph = SemanticSceneGraph(
+        {**entities, "active-inner-frame": unrelated},
+        graph.relations,
+        graph.root_id,
+    )
+    assert not condition.evaluate(graph)
+
+
 def test_validator_relaxes_incorrect_context_only_for_unambiguous_target() -> None:
     goal = NaturalLanguageGoalInterpreter().interpret(
         "Enter ALFKI into the Customer ID field."
@@ -865,3 +990,10 @@ def test_cached_plan_is_rejected_when_label_drift_makes_target_ambiguous() -> No
     drifted = SemanticSceneGraph(entities, (), "root")
 
     assert not OpenAIGeneralPlanner._cached_plan_is_compatible(plan, drifted)
+
+    planner = OpenAIGeneralPlanner(
+        client=SimpleNamespace(responses=_FakeResponses([]))
+    )
+    assert not planner._cached_plan_is_anchor_compatible(plan)
+    planner.set_verified_anchor_keys(("workspace.original",))
+    assert planner._cached_plan_is_anchor_compatible(plan)

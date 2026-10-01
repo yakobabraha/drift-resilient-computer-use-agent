@@ -234,10 +234,15 @@ class VisualHierarchySynthesizer:
         left_gap = control.bounds.x - (label.bounds.x + label.bounds.width)
         if 0 <= left_gap <= 280 and vertical / min_height >= 0.45:
             centre_delta = abs(label.bounds.center[1] - control.bounds.center[1])
-            confidence = max(
+            alignment_confidence = max(
                 0.70,
                 0.99 - 0.18 * (left_gap / 280) - 0.10 * (centre_delta / min_height),
             )
+            height_similarity = min(label.bounds.height, control.bounds.height) / max(
+                1,
+                max(label.bounds.height, control.bounds.height),
+            )
+            confidence = alignment_confidence * (0.85 + 0.15 * height_similarity)
             return confidence, float(left_gap + centre_delta), "same-row-proximity"
 
         horizontal = cls._overlap(
@@ -346,6 +351,44 @@ class VisualHierarchySynthesizer:
                 continue
             confidence = -negative_confidence
             rule = cls._label_affinity(label, control)[2]  # stable for immutable nodes
+            label_sources = {
+                item.strip()
+                for item in label.attributes.get("perception-sources", "").split(",")
+                if item.strip()
+            }
+            control_sources = {
+                item.strip()
+                for item in control.attributes.get("perception-sources", "").split(",")
+                if item.strip()
+            }
+            if label_sources and control_sources and label_sources.isdisjoint(control_sources):
+                try:
+                    label_confidence = float(
+                        label.attributes.get("perception-confidence", "0")
+                    )
+                    control_confidence = float(
+                        control.attributes.get("perception-confidence", "0")
+                    )
+                except ValueError:
+                    label_confidence = control_confidence = 0.0
+                cross_modal = 1.0 - (
+                    (1.0 - label_confidence) * (1.0 - control_confidence)
+                )
+                verified_confidence = max(
+                    0.0,
+                    min(1.0, confidence, cross_modal),
+                )
+                if verified_confidence > 0.0:
+                    label_attributes = dict(label.attributes)
+                    control_attributes = dict(control.attributes)
+                    for attributes in (label_attributes, control_attributes):
+                        attributes["perception-confidence"] = (
+                            f"{verified_confidence:.6f}"
+                        )
+                        attributes["perception-uncertain"] = "false"
+                        attributes["hierarchy-verification"] = rule
+                    label = replace(label, attributes=label_attributes)
+                    control = replace(control, attributes=control_attributes)
             group_id = f"field-group:{control.node_id}"
             suffix = 2
             while group_id in nodes:
