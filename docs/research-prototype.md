@@ -26,7 +26,7 @@ The project requires Python 3.11+ and NumPy.
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m resilient_cua.cli --episodes 30 --drift-probability 0.45
+python -m resilient_cua.simulator_cli --episodes 30 --drift-probability 0.45
 ```
 
 The CLI prints machine-readable JSON for both policies.
