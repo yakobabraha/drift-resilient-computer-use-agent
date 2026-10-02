@@ -193,6 +193,7 @@ vendored Windows PiP child-session implementation. Local mode uses the same RPC
 contract in the current user session but is not isolated:
 
 ```powershell
+python -m pip install -e ".[pip-session]"
 .\.venv\Scripts\python.exe demos\pip_session_smoke.py --mode local
 ```
 

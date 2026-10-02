@@ -220,3 +220,11 @@ __marimo__/
 # logging
 logs/
 *.log
+
+# Microsoft Access creates these user/machine-specific lock files at runtime.
+*.ldb
+
+# Raw evaluation traces and generated visual-anchor/debug images stay local.
+# The compact CSV report and Markdown documentation remain trackable.
+/results/**/*.json
+/results/**/*.png
