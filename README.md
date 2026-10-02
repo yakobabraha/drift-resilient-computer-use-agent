@@ -153,14 +153,27 @@ Baselines:
 .\.venv\Scripts\python.exe demos\run_vla_invoice_baseline.py --help
 ```
 
+The frozen evaluation matrix has one reproducible launcher. Its safe default
+only prints all commands:
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_evaluation.py
+```
+
+Execute deterministic RPA trials with `--systems rpa --execute`. API-backed
+hybrid and VLA runs additionally require `--allow-api`; existing result files
+are skipped unless `--overwrite` is supplied. `--analyze` regenerates the
+aggregate CSV and JSON after a complete run.
+
 The experiment definition and measured results are documented in:
 
 - [evaluation protocol](docs/evaluation-protocol.md);
 - [evaluation report](results/evaluation/evaluation_report.md);
 - [aggregate metrics](results/evaluation/final_metrics.csv).
 
-`tools/analyze_final_evaluation.py` regenerates the aggregate metrics from raw
-runner JSON. It analyses completed runs; it does not execute the agents.
+`tools/analyze_final_evaluation.py` can also regenerate aggregate metrics from
+an explicitly selected reproduction directory. It analyses completed runs; it
+does not execute the agents.
 
 ## Microsoft Access Northwind case study
 

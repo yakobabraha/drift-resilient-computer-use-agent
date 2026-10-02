@@ -45,6 +45,41 @@ execution path, model calls, token use, and anchor changes where applicable.
 
 ## Running and analysing the evaluation
 
+`tools/run_evaluation.py` is the authoritative launcher for the frozen matrix.
+It fixes the inputs, drift scheduling, model settings, threshold, seed ranges,
+and output names used by the report. A plain invocation is a dry run and prints
+all 164 commands without starting a browser or calling an API:
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_evaluation.py
+```
+
+The deterministic baseline can be reproduced independently:
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_evaluation.py `
+  --systems rpa --execute
+```
+
+API-backed runs require explicit cost authorization. The following command
+executes the hybrid matrix, VLA subset, and amortization sequence, then derives
+the aggregate tables:
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_evaluation.py `
+  --systems hybrid,vla,batch --execute --allow-api --analyze
+```
+
+By default, raw reproduction data is written below
+`results/evaluation/reproduction/`. The accompanying `run_manifest.json`
+records the configuration, Git revision/dirty state, Python runtime, every
+planned run, return code, and launcher duration. Existing result files are
+skipped; `--overwrite` is required to replace them.
+
+The final matrix comprises 20 RPA seeds per six conditions, five hybrid seeds
+per six conditions, three VLA seeds for stable, popup, delete, and relocation
+plus style, and one RPA/hybrid 20-invoice sequence with drift at invoice 11.
+
 The three runner programs execute the systems and create raw JSON via their
 `--output` argument. For example:
 

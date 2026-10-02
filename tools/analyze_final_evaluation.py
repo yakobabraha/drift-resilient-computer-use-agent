@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import math
@@ -64,12 +65,12 @@ def asr(actions: list[dict[str, Any]]) -> tuple[int, int, int, int]:
     return first_ok, len(grouped), eventual_ok, len(grouped)
 
 
-def collect() -> list[dict[str, Any]]:
+def collect(results: Path = RESULTS) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     specifications = (
-        ("classic-coordinate-rpa", RESULTS / "rpa", "*.json"),
-        ("hierarchical-hybrid", RESULTS / "hybrid", "*.json"),
-        ("end-to-end-vla", RESULTS / "vla", "*.json"),
+        ("classic-coordinate-rpa", results / "rpa", "*.json"),
+        ("hierarchical-hybrid", results / "hybrid", "*.json"),
+        ("end-to-end-vla", results / "vla", "*.json"),
     )
     for system, directory, pattern in specifications:
         for path in sorted(directory.glob(pattern)):
@@ -200,9 +201,9 @@ def aggregate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return output
 
 
-def batch_metrics() -> dict[str, Any]:
-    hybrid = load(RESULTS / "hybrid_batch20_seed301.json")
-    rpa = load(RESULTS / "rpa_batch20_seed301.json")
+def batch_metrics(results: Path = RESULTS) -> dict[str, Any]:
+    hybrid = load(results / "hybrid_batch20_seed301.json")
+    rpa = load(results / "rpa_batch20_seed301.json")
     hybrid_records = list(hybrid["records"])
     rpa_records = list(rpa["records"])
 
@@ -213,7 +214,7 @@ def batch_metrics() -> dict[str, Any]:
     pre_repair = hybrid_records[1:10]
     recovery = hybrid_records[10]
     post_repair = hybrid_records[11:]
-    vla_rows = collect()
+    vla_rows = collect(results)
     vla_stable = statistics.median(
         item["latency_ms"]
         for item in vla_rows
@@ -268,16 +269,34 @@ def batch_metrics() -> dict[str, Any]:
     }
 
 
-def main() -> int:
-    rows = collect()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Aggregate raw RPA, hybrid, and VLA evaluation JSON files."
+    )
+    parser.add_argument(
+        "--results-dir", type=Path, default=RESULTS,
+        help="Directory containing rpa/, hybrid/, vla/, and batch JSON files.",
+    )
+    parser.add_argument(
+        "--output-dir", type=Path,
+        help="Destination for final_metrics.json/csv (defaults to results-dir).",
+    )
+    args = parser.parse_args(argv)
+    results = args.results_dir.resolve()
+    output = (args.output_dir or results).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+
+    rows = collect(results)
+    if not rows:
+        parser.error(f"no evaluation JSON files found below {results}")
     summary = aggregate(rows)
-    batch = batch_metrics()
-    destination = RESULTS / "final_metrics.json"
+    batch = batch_metrics(results)
+    destination = output / "final_metrics.json"
     destination.write_text(
         json.dumps({"runs": rows, "conditions": summary, "batch": batch}, indent=2),
         encoding="utf-8",
     )
-    with (RESULTS / "final_metrics.csv").open("w", encoding="utf-8", newline="") as handle:
+    with (output / "final_metrics.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(summary[0]))
         writer.writeheader()
         writer.writerows(summary)
