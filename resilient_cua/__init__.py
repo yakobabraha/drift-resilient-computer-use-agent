@@ -96,6 +96,12 @@ from .reasoning import OpenAIVisionReasoner
 from .scene_graph import SemanticSceneGraph, SemanticSceneGraphBuilder
 from .semantic_grounding import SemanticEntityMatch, SemanticEntityResolver
 from .world_model import StructuralMediator, StructuralWorldModel
+from .vla_baseline import (
+    EndToEndVLABaseline,
+    VLAActionDecision,
+    VLABaselineResult,
+    VLABaselineTrace,
+)
 
 __all__ = [
     "AccessDriftConfig",
@@ -186,6 +192,10 @@ __all__ = [
     "TesseractOCRSensor",
     "UIHierarchy",
     "VisualHierarchySynthesizer",
+    "EndToEndVLABaseline",
+    "VLAActionDecision",
+    "VLABaselineResult",
+    "VLABaselineTrace",
     "build_hybrid_sensor_suite",
     "load_invoice_csv",
 ]

@@ -12,11 +12,6 @@ class AgentConfig:
     require_visual_anchor_for_fast_path: bool = True
     structural_weight: float = 0.35
     visual_weight: float = 0.65
-    # A weak, unrelated OCR/UI candidate is absence of structural evidence,
-    # not evidence against a previously verified visual anchor. Only stronger
-    # candidates participate in multimodal fusion; explicit uncertainty or
-    # conflicts are still retained regardless of this floor.
-    min_structural_fusion_confidence: float = 0.5
     template_search_radius: int = 48
     template_padding: int = 3
     max_steps: int = 30
