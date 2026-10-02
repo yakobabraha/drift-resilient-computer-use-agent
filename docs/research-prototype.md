@@ -25,11 +25,11 @@ The implementation extends the structured-perception patterns in Gidey et al.
 The project requires Python 3.11+ and NumPy.
 
 ```powershell
-python -m unittest discover -s tests -v
-python -m resilient_cua.simulator_cli --episodes 30 --drift-probability 0.45
+python -m pytest tests -q
 ```
 
-The CLI prints machine-readable JSON for both policies.
+The synthetic simulator remains a deterministic unit-test fixture. The public
+`resilient-cua` command runs the real general planning and execution pipeline.
 
 ## Real browser backend
 
@@ -76,9 +76,9 @@ the agent observation does not contain ground-truth target coordinates.
 
 ### Hybrid-agent connection
 
-`demos/run_invoice_hybrid.py` now runs the existing
-`HierarchicalHybridAgent` against the real browser environment and prints the
-standard `StepTrace` records. `OpenAIVisionReasoner` replaces the simulator
+The historical `demos/archive/run_invoice_hybrid.py` runner connected the
+`HierarchicalHybridAgent` against the real browser environment and printed the
+standard `StepTrace` records. `OpenAIVisionReasoner` replaced the simulator
 oracle on this real-browser path. It uses the Responses API with the viewport
 screenshot and a compact DOM/accessibility summary, and requests a typed
 `VisionDecision` rather than free-form text.

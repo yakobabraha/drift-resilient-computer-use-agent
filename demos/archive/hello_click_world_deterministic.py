@@ -38,7 +38,7 @@ async def validate(page):
 
 
 async def main(test_file_name):
-    html_path = Path(f"demos/{test_file_name}").resolve()
+    html_path = Path(__file__).resolve().parents[1] / test_file_name
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=False)

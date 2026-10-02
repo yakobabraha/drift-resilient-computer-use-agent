@@ -141,7 +141,7 @@ def main() -> int:
             + ", ".join(sorted(unsupported))
         )
 
-    project_root = Path(__file__).resolve().parents[1]
+    project_root = Path(__file__).resolve().parents[2]
     load_dotenv(project_root / ".env")
     if not args.offline and not os.getenv("OPENAI_API_KEY"):
         parser.error("OPENAI_API_KEY is missing; add it to .env or use --offline")

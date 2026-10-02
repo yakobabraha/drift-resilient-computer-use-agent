@@ -72,7 +72,7 @@ def main() -> int:
 
     reasoner = None
     if not args.offline_bootstrap:
-        load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+        load_dotenv(Path(__file__).resolve().parents[2] / ".env")
         if not os.getenv("OPENAI_API_KEY"):
             parser.error(
                 "OPENAI_API_KEY is missing. Add it to .env or use --offline-bootstrap."
@@ -82,7 +82,7 @@ def main() -> int:
             image_detail=args.image_detail,
         )
 
-    page = Path(__file__).resolve().parent / "invoice_app.html"
+    page = Path(__file__).resolve().parents[1] / "invoice_app.html"
     environment = make_invoice_environment(
         page,
         drift=args.drift,

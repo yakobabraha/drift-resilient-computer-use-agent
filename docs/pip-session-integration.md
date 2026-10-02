@@ -44,8 +44,8 @@ Windows denies screen capture there because it is not an interactive desktop.
 
 ## What was reused and adapted
 
-The complete upstream `tools/pip_child_session` implementation was copied from
-`private-upstream`. The local copy keeps its C# host, coordinator,
+The complete upstream `third_party/pip_child_session` implementation was copied
+from the private `private-upstream` repository. The local copy keeps its C# host, coordinator,
 named-pipe RPC, observation code, tests, examples, and documentation.
 
 Small thesis-specific changes make the direct backend usable without importing
@@ -64,7 +64,7 @@ and its Access dispatcher. The generic direct backend now stands alone.
 ## What remains for real PiP
 
 1. Use a Windows Pro/Enterprise machine (or upgrade this host).
-2. Install the .NET 8 SDK and build `tools/pip_child_session/host/PipHost.csproj`.
+2. Install the .NET 8 SDK and build `third_party/pip_child_session/host/PipHost.csproj`.
 3. Run the coordinator setup once as Administrator to enable WTS child sessions.
 4. Configure the Windows credentials required to create the child session.
 5. Run the same smoke demo with `--mode coordinator`.
@@ -74,4 +74,6 @@ and its Access dispatcher. The generic direct backend now stands alone.
 ## Provenance
 
 The upstream repository is Microsoft copyright and MIT licensed; its license
-is preserved as `tools/pip_child_session/UPSTREAM_LICENSE.txt`.
+is preserved as `third_party/pip_child_session/UPSTREAM_LICENSE.txt`. Exact
+provenance and the local integration boundary are recorded in
+`third_party/pip_child_session/VENDOR.md`.

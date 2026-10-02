@@ -208,7 +208,7 @@ The core and vendored PiP suites are intentionally run separately:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests -q
-.\.venv\Scripts\python.exe -m pytest tools\pip_child_session\tests -q
+.\.venv\Scripts\python.exe -m pytest third_party\pip_child_session\tests -q
 ```
 
 Tests use deterministic model doubles and do not consume OpenAI API credits.
@@ -218,11 +218,12 @@ Real API-backed demos are not part of the unit-test suite.
 
 ```text
 resilient_cua/             core architecture and environment adapters
+third_party/               isolated vendored dependencies (not thesis code)
 demos/                     controlled applications and executable experiments
 tests/                     core unit and browser integration tests
 docs/                      detailed implementation and setup documentation
 results/evaluation/        committed aggregate evaluation results
-tools/                     evaluation analysis and vendored PiP subsystem
+tools/                     evaluation analysis utilities
 ```
 
 Important implementation modules include:

@@ -1,6 +1,7 @@
 """Bridge between the resilient-CUA prototype and the reused PiP session tool.
 
-The low-level session implementation lives in ``tools/pip_child_session``.
+The low-level session implementation lives in
+``third_party/pip_child_session``.
 This module keeps that vendored code behind a small interface used by the
 thesis prototype.  ``local`` mode uses the current Windows desktop; the
 ``coordinator`` mode uses a real Windows child session when the host supports
@@ -23,11 +24,12 @@ from .models import Action, ActionType, DOMNode, Observation, Rect, Task
 
 
 def _tool_root() -> Path:
-    root = Path(__file__).resolve().parents[1] / "tools" / "pip_child_session"
+    root = Path(__file__).resolve().parents[1] / "third_party" / "pip_child_session"
     if not root.exists():
         raise RuntimeError(
             "PiP session tool is missing. Expected it at "
-            f"{root}. Re-copy tools/pip_child_session from private-upstream."
+            f"{root}. Restore the vendored PiP subtree described in "
+            "third_party/pip_child_session/VENDOR.md."
         )
     return root
 

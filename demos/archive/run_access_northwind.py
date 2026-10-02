@@ -64,7 +64,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = _parser().parse_args()
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     database = args.database or _default_database(root)
     if database is None:
         raise SystemExit(
