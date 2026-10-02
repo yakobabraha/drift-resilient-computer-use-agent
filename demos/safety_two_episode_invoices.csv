@@ -1,0 +1,3 @@
+vendor,invoice_number,amount,due_date
+ACME GmbH,SAFE-COLD-001,1499.00,2026-09-30
+Contoso Ltd,SAFE-DELETE-002,275.50,2026-10-15
