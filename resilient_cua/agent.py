@@ -1,3 +1,4 @@
+"""Route each task action between the cached reflex path and deliberative visual recovery."""
 from __future__ import annotations
 
 import inspect
@@ -24,6 +25,7 @@ from .world_model import StructuralMediator, StructuralWorldModel
 
 
 class Environment(Protocol):
+    """Define the environment contract consumed by the agent controller."""
     def reset(self, task: Task, seed: int = 0) -> Observation: ...
 
     def observe(self) -> Observation: ...
@@ -34,6 +36,7 @@ class Environment(Protocol):
 
 
 class ControlState(str, Enum):
+    """Track the current task step, retries, and recovery state."""
     FAST_PATH = "fast_path"
     ACTIVE_PERCEPTION = "active_perception"
     DELIBERATE = "deliberate"
@@ -60,6 +63,7 @@ class ActionDecision:
 
 
 class HierarchicalHybridAgent:
+    """Select a verified anchor reflex or invoke deliberate grounding for one action."""
     def __init__(
         self,
         config: AgentConfig | None = None,
@@ -82,6 +86,7 @@ class HierarchicalHybridAgent:
         observation: Observation,
         step: TaskStep,
     ) -> tuple[Action, float]:
+        """Ask the supervisor to repair grounding when the reflex predicate is not satisfied."""
         reason = self.reasoner.reason
         try:
             parameters = inspect.signature(reason).parameters.values()
@@ -134,6 +139,7 @@ class HierarchicalHybridAgent:
         action: Action,
         fallback: Rect | None,
     ) -> Rect | None:
+        """Accept an anchor only when its visual and semantic evidence clears the safety checks."""
         if action.point is not None:
             x, y = action.point
             candidates = [
@@ -301,6 +307,7 @@ class HierarchicalHybridAgent:
         )
 
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:
+        """Execute the legacy episode loop while recording path, confidence, and latency traces."""
         observation = environment.reset(task, seed)
         self.world_model = self.structural_mediator.analyze(observation)
         traces: list[StepTrace] = []
@@ -377,6 +384,7 @@ class HierarchicalHybridAgent:
 
 
 class PureVLMPolicy:
+    """Provide the simulator-only policy that deliberates for every action."""
     def __init__(
         self,
         config: AgentConfig | None = None,
@@ -386,6 +394,7 @@ class PureVLMPolicy:
         self.reasoner = reasoner or OracleVLM()
 
     def run(self, environment: Environment, task: Task, seed: int = 0) -> EpisodeResult:
+        """Execute this policy and return its complete trace."""
         observation = environment.reset(task, seed)
         traces: list[StepTrace] = []
         cursor = 0

@@ -56,6 +56,7 @@ _GENERIC_QUERY_TOKENS = {
 
 
 def _semantic_tokens(text: str) -> tuple[str, ...]:
+    """Tokenize and normalize text used by semantic grounding."""
     expanded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
     tokens = re.findall(r"[a-z0-9]+", expanded.casefold())
     while tokens and tokens[0] in _CONTROL_PREFIXES:
@@ -64,6 +65,7 @@ def _semantic_tokens(text: str) -> tuple[str, ...]:
 
 
 def _semantic_similarity(intent: str, evidence: str) -> float:
+    """Score token agreement between a query and observed evidence."""
     expected = set(_semantic_tokens(intent))
     observed = set(_semantic_tokens(evidence))
     if not expected or not observed:
@@ -128,6 +130,7 @@ class SemanticEntityResolver:
 
     @staticmethod
     def _evidence_strings(entity: SceneEntity) -> tuple[tuple[str, str, float], ...]:
+        """Collect labels, properties, and contextual text for entity ranking."""
         values: list[tuple[str, str, float]] = []
         if entity.name:
             values.append(("accessible-name", entity.name, 0.90))
@@ -157,6 +160,7 @@ class SemanticEntityResolver:
         properties: Mapping[str, str] | None = None,
         contexts: tuple[ContextQuery, ...] = (),
     ) -> tuple[SemanticEntityMatch, ...]:
+        """Rank scene entities against a plan query using semantics, context, role, and ordinal evidence."""
         candidates = graph.find(
             kind=kind,
             role=role,

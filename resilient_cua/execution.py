@@ -87,6 +87,7 @@ class PlanExecutionTrace:
 
 @dataclass(frozen=True)
 class PlanExecutionResult:
+    """Summarize a coordinated plan run and all verified attempts."""
     goal: Goal
     success: bool
     plans_created: int
@@ -167,6 +168,7 @@ class ExecutionCoordinator:
     def _set_runtime_structural_fast_path(self, enabled: bool) -> None:
         # A statically configured structural-only environment (the optimized
         # Playwright batch) already owns its schedule; do not alter it here.
+        """Enable structural shortcutting only for the current verified runtime state."""
         if getattr(
             self._affordance_integrator,
             "prefer_structural_fast_path",
@@ -283,6 +285,7 @@ class ExecutionCoordinator:
         step: PlanStep,
         observed_target: str | None | object = _OBSERVED_TARGET_UNSET,
     ) -> TaskStep:
+        """Run one controller attempt and publish its verified outcome to the coordinator."""
         if observed_target is _OBSERVED_TARGET_UNSET:
             target = step.target.observed_name or step.target.display_name
         else:
@@ -320,6 +323,7 @@ class ExecutionCoordinator:
         observation: Observation,
         loops: AsyncLoopRuntime,
     ) -> StructuralWorldModel:
+        """Build and publish the structural world model for this observation."""
         snapshot = loops.structural.analyze(observation)
         return self._publish_world(snapshot.world_model)
 
@@ -350,6 +354,7 @@ class ExecutionCoordinator:
 
     @staticmethod
     def _overlap_of_smaller(left: Rect, right: Rect) -> float:
+        """Measure overlap relative to the smaller of two candidate controls."""
         intersection_left = max(left.x, right.x)
         intersection_top = max(left.y, right.y)
         intersection_right = min(left.x + left.width, right.x + right.width)

@@ -21,6 +21,7 @@ _RECORDED_CONTROLS = (
 
 @dataclass(frozen=True)
 class RecordedRPAAction:
+    """Represent RecordedRPAAction state within the resilient CUA pipeline."""
     key: str
     target_name: str
     kind: ActionType
@@ -29,6 +30,7 @@ class RecordedRPAAction:
 
 @dataclass(frozen=True)
 class RPATrace:
+    """Represent RPATrace state within the resilient CUA pipeline."""
     attempt: int
     action: Action
     command_delivered: bool
@@ -36,6 +38,7 @@ class RPATrace:
 
 @dataclass(frozen=True)
 class RPAResult:
+    """Represent RPAResult state within the resilient CUA pipeline."""
     success: bool
     traces: tuple[RPATrace, ...]
     wall_clock_ms: float
@@ -54,6 +57,7 @@ class CoordinateRPABaseline:
         self.script: tuple[RecordedRPAAction, ...] | None = None
 
     def record(self, observation: Observation) -> tuple[RecordedRPAAction, ...]:
+        """Record the latest verified observation or action evidence."""
         actions: list[RecordedRPAAction] = []
         for key, target_name, role, kind in _RECORDED_CONTROLS:
             matches = [
@@ -82,6 +86,7 @@ class CoordinateRPABaseline:
         *,
         seed: int = 0,
     ) -> RPAResult:
+        """Execute this policy and return its complete trace."""
         started = time.perf_counter()
         observation = environment.reset(Task("classic-coordinate-rpa", ()), seed)
         if self.script is None:

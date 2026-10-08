@@ -114,6 +114,7 @@ class AccessDriftConfig:
         return hashlib.sha256(payload).digest()
 
     def choose(self, values: Iterable[_T], namespace: str) -> _T:
+        """Choose a deterministic value from the configured seed and namespace."""
         choices = tuple(values)
         if not choices:
             raise ValueError("cannot choose from an empty sequence")
@@ -121,6 +122,7 @@ class AccessDriftConfig:
         return choices[index]
 
     def permute(self, values: Iterable[_T], namespace: str) -> tuple[_T, ...]:
+        """Return a deterministic seeded permutation without mutating the input."""
         original = tuple(values)
         ordered = tuple(
             sorted(
@@ -135,6 +137,7 @@ class AccessDriftConfig:
         return ordered
 
     def metadata(self) -> dict[str, object]:
+        """Expose the applied drift configuration as observation metadata."""
         return {
             "perturbed": self.enabled,
             "drift_modes": self.names,

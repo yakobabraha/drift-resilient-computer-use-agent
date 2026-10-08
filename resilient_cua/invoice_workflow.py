@@ -62,6 +62,7 @@ STRUCTURAL_BOOTSTRAP_DRIFTS = frozenset(
 
 
 def _normalise_drifts(drift: str) -> tuple[str, ...]:
+    """Normalize external values into the canonical internal representation."""
     values = []
     for item in drift.split(","):
         value = item.strip().lower().replace("_", "-")
@@ -98,6 +99,7 @@ class InvoiceDriftSchedule:
                 raise ValueError(f"{name} must be positive or None")
 
     def drifts_for(self, invoice_position: int) -> tuple[str, ...]:
+        """Return the drift modes scheduled for the requested invoice position."""
         if invoice_position < 1:
             raise ValueError("invoice_position must be positive")
         active = list(
@@ -116,6 +118,7 @@ class InvoiceDriftSchedule:
         return tuple(active)
 
     def query_for(self, invoice_position: int) -> dict[str, str | int]:
+        """Build the semantic entity query for a known invoice task key."""
         active = self.drifts_for(invoice_position)
         return {
             "drift": ",".join(active) if active else "none",
@@ -133,6 +136,7 @@ def invoice_page_url(
     drift: str = "none",
     intensity: int = 1,
 ) -> str:
+    """Build a file URL containing only the configured drift parameters."""
     path = Path(page).expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(path)
@@ -149,6 +153,7 @@ def make_invoice_environment(
     action_settle_ms: int = 180,
     drift_schedule: InvoiceDriftSchedule | None = None,
 ) -> PlaywrightEnvironment:
+    """Construct the controlled Playwright environment and its completion predicate."""
     return PlaywrightEnvironment(
         invoice_page_url(page, drift=drift, intensity=intensity),
         headless=headless,
@@ -165,6 +170,7 @@ def make_invoice_environment(
 
 
 def unsupported_bootstrap_drifts(drift: str) -> set[str]:
+    """Identify drift modes that cannot safely be present during cold learning."""
     requested = {
         item.strip().lower().replace("_", "-")
         for item in drift.split(",")

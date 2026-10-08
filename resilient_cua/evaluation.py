@@ -1,3 +1,4 @@
+"""Aggregate episode traces into task-success, action-success, latency, and fallback metrics."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from .models import EpisodeResult, Task
 
 @dataclass(frozen=True)
 class Metrics:
+    """Represent Metrics state within the resilient CUA pipeline."""
     episodes: int
     task_success_rate: float
     action_success_rate_under_perturbation: float
@@ -18,6 +20,7 @@ class Metrics:
 
 
 def aggregate(results: list[EpisodeResult]) -> Metrics:
+    """Aggregate episode traces into the metrics reported by the evaluation."""
     traces = [trace for result in results for trace in result.traces]
     perturbed = [trace for trace in traces if trace.perturbed]
     return Metrics(
@@ -38,6 +41,7 @@ def evaluate(
     episodes: int,
 ) -> tuple[Metrics, list[EpisodeResult]]:
     # Persist visual memory across repeated runs of the enterprise workflow.
+    """Evaluate this object against the current verified state."""
     agent = agent_factory()
     results = [
         agent.run(environment_factory(), task, seed=seed)  # type: ignore[attr-defined]

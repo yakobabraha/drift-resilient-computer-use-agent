@@ -1,3 +1,4 @@
+"""Define the immutable observations, actions, anchors, tasks, and traces exchanged by the pipeline."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Rect:
+    """Represent Rect state within the resilient CUA pipeline."""
     x: int
     y: int
     width: int
@@ -19,6 +21,7 @@ class Rect:
         return self.x + self.width // 2, self.y + self.height // 2
 
     def clamp(self, image_width: int, image_height: int) -> "Rect":
+        """Clamp this rectangle to valid screenshot coordinates."""
         x = max(0, min(self.x, image_width))
         y = max(0, min(self.y, image_height))
         width = max(0, min(self.width, image_width - x))
@@ -27,6 +30,7 @@ class Rect:
 
 
 class ActionType(str, Enum):
+    """Represent ActionType state within the resilient CUA pipeline."""
     CLICK = "click"
     TYPE = "type"
     HOVER = "hover"
@@ -58,6 +62,7 @@ class GroundingRepair:
 
 @dataclass(frozen=True)
 class Action:
+    """Represent Action state within the resilient CUA pipeline."""
     kind: ActionType
     target_id: str | None = None
     point: tuple[int, int] | None = None
@@ -74,6 +79,7 @@ class Action:
 
 @dataclass(frozen=True)
 class TaskStep:
+    """Represent TaskStep state within the resilient CUA pipeline."""
     target: str
     action: ActionType
     value: str | None = None
@@ -88,12 +94,14 @@ class TaskStep:
 
 @dataclass(frozen=True)
 class Task:
+    """Represent Task state within the resilient CUA pipeline."""
     name: str
     steps: tuple[TaskStep, ...]
 
 
 @dataclass(frozen=True)
 class DOMNode:
+    """Represent DOMNode state within the resilient CUA pipeline."""
     node_id: str
     tag: str
     role: str
@@ -110,6 +118,7 @@ class DOMNode:
 
 @dataclass(frozen=True)
 class Observation:
+    """Represent Observation state within the resilient CUA pipeline."""
     screenshot: np.ndarray
     dom: tuple[DOMNode, ...]
     timestamp: float
@@ -119,6 +128,7 @@ class Observation:
 
 @dataclass(frozen=True)
 class Affordance:
+    """Represent Affordance state within the resilient CUA pipeline."""
     semantic_id: str
     role: str
     name: str
@@ -133,6 +143,7 @@ class Affordance:
 
 @dataclass(frozen=True)
 class AnchorMatch:
+    """Represent AnchorMatch state within the resilient CUA pipeline."""
     semantic_id: str
     bounds: Rect | None
     confidence: float
@@ -141,6 +152,7 @@ class AnchorMatch:
 
 @dataclass(frozen=True)
 class FusedTarget:
+    """Represent FusedTarget state within the resilient CUA pipeline."""
     semantic_id: str
     bounds: Rect | None
     confidence: float
@@ -154,6 +166,7 @@ class FusedTarget:
 
 @dataclass
 class Anchor:
+    """Represent Anchor state within the resilient CUA pipeline."""
     semantic_id: str
     template: np.ndarray
     last_bounds: Rect
@@ -176,6 +189,7 @@ class Anchor:
 
 @dataclass(frozen=True)
 class StepTrace:
+    """Represent StepTrace state within the resilient CUA pipeline."""
     step: int
     target: str
     action: Action
@@ -188,6 +202,7 @@ class StepTrace:
 
 @dataclass(frozen=True)
 class EpisodeResult:
+    """Represent EpisodeResult state within the resilient CUA pipeline."""
     task_name: str
     success: bool
     traces: tuple[StepTrace, ...]

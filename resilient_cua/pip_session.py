@@ -24,6 +24,7 @@ from .models import Action, ActionType, DOMNode, Observation, Rect, Task
 
 
 def _tool_root() -> Path:
+    """Locate the isolated vendored PiP implementation relative to the repository."""
     root = Path(__file__).resolve().parents[1] / "third_party" / "pip_child_session"
     if not root.exists():
         raise RuntimeError(
@@ -35,6 +36,7 @@ def _tool_root() -> Path:
 
 
 def _launcher_class() -> type:
+    """Load the PiP launcher only when the optional environment is requested."""
     tool_root = _tool_root()
     if str(tool_root) not in sys.path:
         sys.path.insert(0, str(tool_root))
@@ -106,6 +108,7 @@ def _uia_role(raw: Any) -> str:
 
 
 def _attribute_text(value: Any) -> str | None:
+    """Read the first usable text attribute from a UIA payload."""
     if isinstance(value, bool):
         return str(value).lower()
     if isinstance(value, (str, int, float)):
@@ -114,6 +117,7 @@ def _attribute_text(value: Any) -> str | None:
 
 
 def _flatten_ui_tree(path: str | None) -> tuple[DOMNode, ...]:
+    """Convert nested PiP UIA output into parent-linked structural nodes."""
     if not path:
         return ()
     tree_path = Path(path)
@@ -124,6 +128,7 @@ def _flatten_ui_tree(path: str | None) -> tuple[DOMNode, ...]:
     used_ids: dict[str, int] = {}
 
     def visit(node: Any, index: list[int], parent_id: str | None = None) -> None:
+        """Recursively flatten one UIA subtree while retaining parent context."""
         if not isinstance(node, dict):
             return
         index[0] += 1
@@ -205,6 +210,7 @@ class PipDesktopEnvironment:
         self.step_index = 0
 
     def start(self) -> None:
+        """Start the backing process or session if it is not already running."""
         if self.launcher is not None:
             return
         launcher_cls = _launcher_class()
@@ -212,6 +218,7 @@ class PipDesktopEnvironment:
         self.dispatcher = self.launcher.start(ready_timeout=180.0)
 
     def reset(self, task: Task, seed: int = 0) -> Observation:
+        """Reset the environment and return its first observable state."""
         del seed  # the real desktop is not seeded
         self.start()
         self.task = task
@@ -224,6 +231,7 @@ class PipDesktopEnvironment:
         return self.launcher.client.call("ping", {})
 
     def observe(self) -> Observation:
+        """Capture the current environment state for perception and monitoring."""
         self.start()
         reply = self.launcher.client.call(
             "observe",
@@ -256,6 +264,7 @@ class PipDesktopEnvironment:
         )
 
     def execute(self, action: Action) -> bool:
+        """Deliver the requested action and return the resulting observation."""
         self.start()
         if action.kind == ActionType.DONE:
             return self.is_complete()

@@ -254,6 +254,7 @@ class EntityQuery:
 
 
 class ConditionKind(str, Enum):
+    """Enumerate the predicates supported by plans and the deterministic validator."""
     EXISTS = "exists"
     NOT_EXISTS = "not_exists"
     ENABLED = "enabled"
@@ -292,6 +293,7 @@ class Condition:
         *,
         focus_bounds: Rect | None = None,
     ) -> bool:
+        """Evaluate a typed predicate against graph entities and retained verified effects."""
         entities = self.query.resolve(graph)
 
         if self.kind in {
@@ -337,6 +339,7 @@ class Condition:
             entities = tuple(correlated)
 
         def property_values(entity: SceneEntity) -> tuple[str, ...]:
+            """Collect comparable property values from the selected graph entity."""
             property_name = self.property_name or ""
             values: list[str] = []
             primary = entity.properties.get(property_name)
@@ -429,6 +432,7 @@ class PlanStep:
         *,
         focus_bounds: Rect | None = None,
     ) -> bool:
+        """Check whether the current step produced its declared semantic effects."""
         return bool(self.postconditions) and all(
             condition.evaluate(graph, focus_bounds=focus_bounds)
             for condition in self.postconditions
@@ -437,6 +441,7 @@ class PlanStep:
 
 @dataclass(frozen=True)
 class Plan:
+    """Hold an ordered workflow, its current cursor, and task-level goal conditions."""
     goal: Goal
     steps: tuple[PlanStep, ...]
     planner_name: str
@@ -451,6 +456,7 @@ class Plan:
         graph: SemanticSceneGraph,
         verified_conditions: tuple[Condition, ...] = (),
     ) -> bool:
+        """Check whether every task-level goal condition currently holds."""
         if self.steps:
             return False
         return not self.goal_conditions or all(
@@ -459,6 +465,7 @@ class Plan:
         )
 
     def advance(self) -> "Plan":
+        """Move the plan cursor past the verified current step."""
         if not self.steps:
             return self
         return Plan(
@@ -470,5 +477,6 @@ class Plan:
 
 
 class Planner(Protocol):
+    """Define the planner interface used by the execution coordinator."""
     def create_plan(self, goal: Goal, graph: SemanticSceneGraph) -> Plan:
         ...

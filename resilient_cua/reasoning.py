@@ -1,3 +1,4 @@
+"""Ground uncertain plan steps with a vision-capable supervisor and return typed repairs."""
 from __future__ import annotations
 
 import base64
@@ -27,6 +28,7 @@ class DeliberativeReasoner(Protocol):
         *,
         world_model: StructuralWorldModel | None = None,
     ) -> Action:
+        """Return one typed deliberate grounding decision for the requested step."""
         ...
 
 
@@ -123,6 +125,7 @@ class OpenAIVisionReasoner:
 
     @staticmethod
     def _image_data_url(observation: Observation) -> str:
+        """Encode the current screenshot for the multimodal model request."""
         image = Image.fromarray(observation.screenshot.astype("uint8"), mode="RGB")
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
@@ -131,6 +134,7 @@ class OpenAIVisionReasoner:
 
     @staticmethod
     def _bounds(bounds: Rect) -> dict[str, int]:
+        """Normalize model-returned bounds to the internal rectangle type."""
         return {
             "x": bounds.x,
             "y": bounds.y,
@@ -140,6 +144,7 @@ class OpenAIVisionReasoner:
 
     @staticmethod
     def _tokens(text: str) -> set[str]:
+        """Tokenize semantic text for compact matching and context selection."""
         return {
             token
             for token in re.findall(r"[a-z0-9]+", text.casefold())
@@ -151,10 +156,12 @@ class OpenAIVisionReasoner:
         world_model: StructuralWorldModel,
         step: TaskStep,
     ) -> dict[str, Any]:
+        """Serialize the scene graph, hierarchy context, confidence, and safety properties for recovery."""
         graph = world_model.scene_graph
         target_tokens = self._tokens(f"{step.target} {step.stable_target}")
 
         def priority(entity: Any) -> tuple[Any, ...]:
+            """Rank scene entities so concise recovery context retains the most useful controls."""
             evidence = " ".join(
                 (
                     entity.name,
@@ -269,6 +276,7 @@ class OpenAIVisionReasoner:
         step: TaskStep,
         world_model: StructuralWorldModel | None = None,
     ) -> str:
+        """Build bounded structured context for the next model request."""
         height, width = observation.screenshot.shape[:2]
         payload = {
             "requested_step": {
@@ -303,6 +311,7 @@ class OpenAIVisionReasoner:
 
     @staticmethod
     def _overlap_ratio(first: Rect, second: Rect) -> float:
+        """Measure how strongly a proposed region overlaps a known UI entity."""
         left = max(first.x, second.x)
         top = max(first.y, second.y)
         right = min(first.x + first.width, second.x + second.width)
@@ -394,6 +403,7 @@ class OpenAIVisionReasoner:
         observation: Observation,
         world_model: StructuralWorldModel | None = None,
     ) -> tuple[tuple[int, int] | None, str | None, Rect | None, str | None]:
+        """Resolve a model selection to a safe scene entity, structural node, or coordinate fallback."""
         if decision.selected_entity_id:
             if world_model is None:
                 return None, None, None, None
@@ -513,6 +523,7 @@ class OpenAIVisionReasoner:
         *,
         world_model: StructuralWorldModel | None = None,
     ) -> Action:
+        """Request one typed recovery decision and convert it into a deterministic grounding repair."""
         if self.client is None:
             # Construct lazily: a healthy fast path should not require network
             # credentials merely to start a desktop experiment.
@@ -681,6 +692,7 @@ class OracleVLM:
         *,
         world_model: StructuralWorldModel | None = None,
     ) -> Action:
+        """Return one typed deliberate grounding decision for the requested step."""
         del world_model
         truth: dict[str, Rect] = dict(observation.metadata.get("ground_truth", {}))
         if observation.metadata.get("popup_visible"):

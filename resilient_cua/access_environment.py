@@ -107,6 +107,7 @@ class AccessDatabaseReader:
         where_value: str,
         fields: tuple[str, ...],
     ) -> Mapping[str, str] | None:
+        """Read one logical record while hiding backend-specific query mechanics."""
         if not fields:
             raise ValueError("at least one field must be requested")
         try:
@@ -143,6 +144,7 @@ class AccessDatabaseReader:
         where_value: str,
         fields: tuple[str, ...],
     ) -> str:
+        """Build a safely quoted query for the requested table and identifier."""
         if not fields:
             raise ValueError("at least one field must be requested")
         selected = ", ".join(self._identifier(item) for item in fields)
@@ -157,6 +159,7 @@ class AccessDatabaseReader:
         query: str,
         fields: tuple[str, ...],
     ) -> Mapping[str, str] | None:
+        """Read one record through an existing database connection."""
         recordset = None
         try:
             recordset = connection.Execute(query)[0]
@@ -184,6 +187,7 @@ class AccessDatabaseReader:
         where_value: str,
         fields: tuple[str, ...],
     ) -> Mapping[str, str] | None:
+        """Read one record from Access through a temporary connection."""
         query = self._select_query(
             table=table,
             where_field=where_field,
@@ -282,6 +286,7 @@ class AccessDesktopEnvironment:
         return int(rectangle.left), int(rectangle.top)
 
     def _stop_application(self) -> None:
+        """Close the controlled application and clear process handles."""
         access, self._access = self._access, None
         process_id, self._process_id = getattr(self, "_process_id", None), None
         self._window = None
@@ -377,6 +382,7 @@ class AccessDesktopEnvironment:
         shutil.copy2(self.source_database, self.working_database)
 
     def _start_application(self) -> None:
+        """Launch the controlled application and attach to its main window."""
         try:
             import win32com.client
             import win32process
@@ -414,6 +420,7 @@ class AccessDesktopEnvironment:
             raise
 
     def reset(self, task: Task, seed: int = 0) -> Observation:
+        """Reset the environment and return its first observable state."""
         del seed  # desktop application state is controlled by the working copy
         self._stop_application()
         self._prepare_working_copy()
@@ -426,6 +433,7 @@ class AccessDesktopEnvironment:
 
     @staticmethod
     def _control_value(control: Any) -> str | None:
+        """Read a control value across the supported UIA property variants."""
         try:
             value = control.iface_value.CurrentValue
             if value is not None:
@@ -441,6 +449,7 @@ class AccessDesktopEnvironment:
         return None
 
     def _uia_nodes(self, origin: tuple[int, int], size: tuple[int, int]) -> tuple[DOMNode, ...]:
+        """Normalize the current UI Automation tree into structural observation nodes."""
         if self._window is None:
             raise RuntimeError("AccessDesktopEnvironment has not been reset")
         origin_x, origin_y = origin
@@ -498,6 +507,7 @@ class AccessDesktopEnvironment:
         return tuple(nodes)
 
     def _screenshot(self) -> tuple[np.ndarray, tuple[int, int]]:
+        """Capture the controlled window as the visual observation stream."""
         if self._window is None:
             raise RuntimeError("AccessDesktopEnvironment has not been reset")
         try:
@@ -531,6 +541,7 @@ class AccessDesktopEnvironment:
         return {}
 
     def observe(self) -> Observation:
+        """Capture the current environment state for perception and monitoring."""
         screenshot, origin = self._screenshot()
         height, width = screenshot.shape[:2]
         nodes = (
@@ -564,6 +575,7 @@ class AccessDesktopEnvironment:
         return origin_x + point[0], origin_y + point[1]
 
     def _control_at_point(self, point: tuple[int, int]) -> Any | None:
+        """Resolve screen coordinates to the most specific actionable control."""
         if self._window is None:
             return None
         screen_x, screen_y = self._screen_point(point)
@@ -598,6 +610,7 @@ class AccessDesktopEnvironment:
         # ``type_keys`` directs Windows input to this specific Office control;
         # unlike global keyboard injection it remains reliable when the demo
         # was started from a background terminal window.
+        """Focus a control and replace its content with the authorized action value."""
         escaped = "".join(
             f"{{{char}}}" if char in "+^%~(){}" else char for char in text
         )
@@ -630,6 +643,7 @@ class AccessDesktopEnvironment:
             return False
 
     def execute(self, action: Action) -> bool:
+        """Deliver the requested action and return the resulting observation."""
         if self._window is None:
             raise RuntimeError("AccessDesktopEnvironment has not been reset")
         try:
@@ -708,6 +722,7 @@ class AccessDesktopEnvironment:
         )
 
     def close(self) -> None:
+        """Release resources owned by this component."""
         self._stop_application()
         if self._temporary_directory is not None:
             # Access can return from Quit just before its process releases the
@@ -773,6 +788,7 @@ class NorthwindCustomerEnvironment(AccessDesktopEnvironment):
         row: int,
         locked: bool = False,
     ) -> None:
+        """Create a temporary labeled editor used by the controlled Access fixture."""
         ac_detail = 0
         ac_label = 100
         ac_text_box = 109
@@ -805,6 +821,7 @@ class NorthwindCustomerEnvironment(AccessDesktopEnvironment):
             )
 
     def _prepare_customer_form(self, access: Any) -> None:
+        """Prepare customer form for deterministic execution."""
         ac_form = 2
         try:
             access.DoCmd.DeleteObject(ac_form, self.FORM_NAME)
@@ -842,6 +859,7 @@ class NorthwindCustomerEnvironment(AccessDesktopEnvironment):
         access.Forms(self.FORM_NAME).Controls("txtCity").SetFocus()
 
     def customer_state(self, database: Path | None = None) -> Mapping[str, str] | None:
+        """Read the current customer record used by the private evaluator."""
         fields = ("CustomerName", "City", "Phone", "Email")
         if self._access is not None and (
             database is None or Path(database).resolve() == self.working_database
@@ -862,6 +880,7 @@ class NorthwindCustomerEnvironment(AccessDesktopEnvironment):
         )
 
     def _database_state_nodes(self, database: Path) -> tuple[DOMNode, ...]:
+        """Expose durable database state only to private completion checks."""
         state = self.customer_state(database)
         attributes = {
             "record_exists": str(state is not None).lower(),
@@ -899,6 +918,7 @@ class NorthwindCustomerPlanner:
 
     @classmethod
     def goal(cls, customer_name: str, city: str) -> Goal:
+        """Build the typed goal that represents the requested durable state."""
         return Goal(
             cls.GOAL_NAME,
             {"customer_name": customer_name, "city": city},
@@ -907,6 +927,7 @@ class NorthwindCustomerPlanner:
 
     @staticmethod
     def _required_parameters(goal: Goal) -> tuple[str, str]:
+        """Validate and return the goal parameters required by this planner."""
         if goal.name != NorthwindCustomerPlanner.GOAL_NAME:
             raise ValueError(f"unsupported Northwind goal: {goal.name!r}")
         customer = goal.parameters.get("customer_name", "").strip()
@@ -916,6 +937,7 @@ class NorthwindCustomerPlanner:
         return customer, city
 
     def create_plan(self, goal: Goal, graph: SemanticSceneGraph) -> Plan:
+        """Create a typed plan for the current goal and world model."""
         customer, city = self._required_parameters(goal)
         state_query = EntityQuery(
             "northwind.customer.state",

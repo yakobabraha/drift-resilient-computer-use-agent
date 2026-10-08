@@ -38,6 +38,7 @@ def _area(rect: Rect) -> int:
 
 
 def _intersection(first: Rect, second: Rect) -> int:
+    """Return the intersection area of two rectangles."""
     left = max(first.x, second.x)
     top = max(first.y, second.y)
     right = min(first.x + first.width, second.x + second.width)
@@ -46,6 +47,7 @@ def _intersection(first: Rect, second: Rect) -> int:
 
 
 def _geometric_score(first: Rect, second: Rect) -> float:
+    """Score spatial agreement between two sensor detections."""
     overlap = _intersection(first, second)
     if overlap == 0:
         return 0.0
@@ -59,6 +61,7 @@ def _geometric_score(first: Rect, second: Rect) -> float:
 
 
 class PerceptModality(str, Enum):
+    """Identify the sensor stream that produced a percept."""
     VISUAL = "visual"
     TEXT = "text"
     STRUCTURAL = "structural"
@@ -66,6 +69,7 @@ class PerceptModality(str, Enum):
 
 @dataclass(frozen=True)
 class Percept:
+    """Represent one normalized visual or structural sensor detection."""
     percept_id: str
     modality: PerceptModality
     bounds: Rect
@@ -87,6 +91,7 @@ class Percept:
 
 
 class PerceptionSensor(Protocol):
+    """Define the interface implemented by independent perception sensors."""
     name: str
     modality: PerceptModality
 
@@ -94,17 +99,20 @@ class PerceptionSensor(Protocol):
 
 
 class SensorUnavailable(RuntimeError):
+    """Signal that an optional sensor backend cannot be used."""
     pass
 
 
 @dataclass(frozen=True)
 class SensorFailure:
+    """Record a sensor error without aborting the remaining perception streams."""
     sensor: str
     error: str
 
 
 @dataclass(frozen=True)
 class IntegratedAffordance:
+    """Store one fused UI object together with modality evidence and confidence."""
     affordance_id: str
     role: str
     name: str
@@ -122,6 +130,7 @@ class IntegratedAffordance:
         object.__setattr__(self, "attributes", dict(self.attributes))
 
     def to_dom_node(self) -> DOMNode:
+        """Project the fused affordance into the structural node format used downstream."""
         attributes = dict(self.attributes)
         attributes.update(
             {
@@ -147,6 +156,7 @@ class IntegratedAffordance:
 
 @dataclass(frozen=True)
 class AffordanceIntegrationResult:
+    """Return fused affordances plus sensor diagnostics for one observation."""
     affordances: tuple[IntegratedAffordance, ...]
     percepts: tuple[Percept, ...]
     failures: tuple[SensorFailure, ...] = ()
@@ -163,6 +173,7 @@ class StructuralPerceptionSensor:
     modality = PerceptModality.STRUCTURAL
 
     def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        """Detect and normalize evidence from this sensor backend."""
         return tuple(
             Percept(
                 percept_id=f"structural:{node.node_id}",
@@ -214,6 +225,7 @@ class EdgeBasedUIObjectDetector:
 
     @staticmethod
     def _components(mask: np.ndarray) -> list[tuple[int, int, int, int, int]]:
+        """Extract connected rectangular candidates from the thresholded screenshot."""
         height, width = mask.shape
         visited = np.zeros_like(mask, dtype=bool)
         components: list[tuple[int, int, int, int, int]] = []
@@ -318,6 +330,7 @@ class EdgeBasedUIObjectDetector:
         return candidates
 
     def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        """Detect and normalize evidence from this sensor backend."""
         screenshot = observation.screenshot
         if screenshot.size == 0:
             return ()
@@ -468,6 +481,7 @@ class OmniParserUIObjectDetector:
 
     @classmethod
     def _records(cls, payload: object) -> tuple[Mapping[str, object], ...]:
+        """Normalize the response records returned by the remote detector."""
         if (
             isinstance(payload, (tuple, list))
             and len(payload) >= 2
@@ -510,6 +524,7 @@ class OmniParserUIObjectDetector:
         width: int,
         height: int,
     ) -> tuple[Percept, ...]:
+        """Normalize backend-specific output into internal percept records."""
         percepts: list[Percept] = []
         for index, item in enumerate(cls._records(payload)):
             if item.get("interactivity") is False:
@@ -552,6 +567,7 @@ class OmniParserUIObjectDetector:
         return tuple(percepts)
 
     def _get_client(self) -> object:
+        """Lazily obtain the client required by this backend."""
         if self._client is not None:
             return self._client
         try:
@@ -564,6 +580,7 @@ class OmniParserUIObjectDetector:
         return self._client
 
     def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        """Detect and normalize evidence from this sensor backend."""
         if not self.available:
             raise SensorUnavailable(
                 "OmniParser detection requires: pip install -e .[omniparser]"
@@ -620,6 +637,7 @@ class TesseractOCRSensor:
 
     @classmethod
     def parse_tsv(cls, payload: str) -> tuple[Percept, ...]:
+        """Convert OCR TSV rows into confidence-bearing text percepts."""
         percepts: list[Percept] = []
         for index, row in enumerate(csv.DictReader(io.StringIO(payload), delimiter="\t")):
             text = (row.get("text") or "").strip()
@@ -647,6 +665,7 @@ class TesseractOCRSensor:
         return tuple(percepts)
 
     def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        """Detect and normalize evidence from this sensor backend."""
         if not self.executable:
             raise SensorUnavailable(
                 "Tesseract executable was not found; install Tesseract or inject another OCR sensor"
@@ -739,6 +758,7 @@ class RapidOCRSensor:
         )
 
     def _get_engine(self) -> object:
+        """Lazily obtain the engine required by this backend."""
         if self._engine is not None:
             return self._engine
         try:
@@ -990,6 +1010,7 @@ class RapidOCRSensor:
         height: int,
         minimum_confidence: float = 0.5,
     ) -> tuple[Percept, ...]:
+        """Normalize backend-specific output into internal percept records."""
         boxes = getattr(result, "boxes", None)
         texts = getattr(result, "txts", None)
         scores = getattr(result, "scores", None)
@@ -1028,6 +1049,7 @@ class RapidOCRSensor:
         return tuple(percepts)
 
     def detect(self, observation: Observation) -> tuple[Percept, ...]:
+        """Detect and normalize evidence from this sensor backend."""
         if not self.available:
             raise SensorUnavailable(
                 "RapidOCR requires: pip install -e .[perception]"
@@ -1333,6 +1355,7 @@ class HybridAffordanceIntegrator:
         self,
         observation: Observation,
     ) -> tuple[tuple[Percept, ...], tuple[SensorFailure, ...]]:
+        """Run eligible sensors and retain failures as diagnostics instead of aborting fusion."""
         sensors = self.sensors
         if (
             self.structural_fast_path_active
@@ -1353,6 +1376,7 @@ class HybridAffordanceIntegrator:
         failures: list[SensorFailure] = []
 
         def record(sensor: PerceptionSensor, percepts: tuple[Percept, ...]) -> None:
+            """Record the latest verified observation or action evidence."""
             for percept in percepts:
                 if percept.modality != sensor.modality:
                     raise ValueError(
@@ -1394,6 +1418,7 @@ class HybridAffordanceIntegrator:
         candidate: Percept,
         bases: Sequence[Percept],
     ) -> tuple[int | None, float]:
+        """Choose the strongest geometric percept as the fused target bounds."""
         scored = [
             (_geometric_score(candidate.bounds, base.bounds), -_area(base.bounds), index)
             for index, base in enumerate(bases)
@@ -1410,6 +1435,7 @@ class HybridAffordanceIntegrator:
         affordance_id: str,
         conflict_penalty: float,
     ) -> IntegratedAffordance:
+        """Combine spatially related sensor records into one confidence-bearing affordance."""
         structural = next(
             (item for item in group if item.modality == PerceptModality.STRUCTURAL),
             None,
@@ -1546,6 +1572,7 @@ class HybridAffordanceIntegrator:
         )
 
     def _fuse(self, percepts: tuple[Percept, ...]) -> tuple[IntegratedAffordance, ...]:
+        """Associate multimodal percepts by geometry and semantics before producing UI objects."""
         structural = [
             item for item in percepts if item.modality == PerceptModality.STRUCTURAL
         ]
@@ -1556,6 +1583,7 @@ class HybridAffordanceIntegrator:
         used_text: set[int] = set()
 
         def focus_bounds(percept: Percept) -> Rect | None:
+            """Return the geometry that should receive follow-up sensing."""
             raw = percept.attributes.get("active-perception-bounds", "")
             try:
                 values = tuple(int(item) for item in raw.split(","))
@@ -1567,6 +1595,7 @@ class HybridAffordanceIntegrator:
             visual_percept: Percept,
             text_percept: Percept,
         ) -> bool:
+            """Distinguish standalone OCR labels from text already owned by a control."""
             if focus_bounds(text_percept) is not None:
                 return True
             if visual_percept.role not in {"control", "input-frame"}:
@@ -1709,6 +1738,7 @@ class HybridAffordanceIntegrator:
         )
 
     def integrate(self, observation: Observation) -> AffordanceIntegrationResult:
+        """Execute adaptive sensing and return the fused affordance representation."""
         if observation is self._cached_observation and self._cached_result is not None:
             return self._cached_result
         percepts, failures = self._sense(observation)

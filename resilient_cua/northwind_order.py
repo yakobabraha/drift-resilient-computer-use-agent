@@ -61,6 +61,7 @@ class NorthwindOrderRequest:
 
     @property
     def parameters(self) -> Mapping[str, str]:
+        """Return the typed order parameters without exposing them to perception."""
         return {
             "customer_id": self.customer_id,
             "employee_id": self.employee_id,
@@ -107,6 +108,7 @@ class NorthwindOrderEvaluator:
 
     @staticmethod
     def _equal(field: str, expected: str, actual: str) -> bool:
+        """Compare database values after normalizing locale and scalar representation."""
         if field not in NorthwindOrderEvaluator.NUMERIC_FIELDS:
             return actual == expected
         try:
@@ -121,6 +123,7 @@ class NorthwindOrderEvaluator:
         actual: Mapping[str, str],
         expected: Mapping[str, str],
     ) -> NorthwindOrderEvaluation:
+        """Evaluate this object against the current verified state."""
         mismatches = {
             field: (str(expected.get(field, "")), str(actual.get(field, "")))
             for field in self.FIELDS
@@ -195,6 +198,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         origin: tuple[int, int],
         size: tuple[int, int],
     ) -> tuple[DOMNode, ...]:
+        """Normalize the current UI Automation tree into structural observation nodes."""
         nodes = super()._uia_nodes(origin, size)
         if not self.mask_control_identity:
             return nodes
@@ -232,6 +236,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         return self._LABEL_VARIANTS[field][self.drift.intensity - 1]
 
     def _field_width(self, field: str, stable_width: int) -> int:
+        """Apply deterministic resize drift to a field width."""
         if not self.drift.has(AccessDriftType.RESIZE):
             return stable_width
         unit = 400 if stable_width >= 3000 else 200
@@ -296,6 +301,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
 
     @staticmethod
     def _scalar(database: Path, query: str) -> int:
+        """Normalize a database scalar for stable private-oracle comparison."""
         try:
             import win32com.client
         except ImportError as error:  # pragma: no cover - Windows dependency
@@ -312,6 +318,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
             db.Close()
 
     def _prepare_working_copy(self) -> None:
+        """Prepare working copy for deterministic execution."""
         if self.source_database.suffix.casefold() == ".mdb":
             try:
                 import win32com.client
@@ -387,6 +394,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         width: int = 3000,
         properties: Mapping[str, Any] | None = None,
     ) -> None:
+        """Create one field editor in the controlled Northwind form."""
         label = access.CreateControl(
             form_name, 100, 0, "", "", left, top, 1800, 330
         )
@@ -451,6 +459,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         )
 
     def _prepare_order_forms(self, access: Any) -> None:
+        """Prepare order forms for deterministic execution."""
         ac_form = 2
         self._delete_form(access, self.MAIN_FORM)
         self._delete_form(access, self.DETAIL_FORM)
@@ -533,6 +542,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         access.Forms(self.MAIN_FORM).Controls("txtCustomerID").SetFocus()
 
     def _order_state(self) -> Mapping[str, str]:
+        """Read the durable order and first-line values used by the private oracle."""
         if self._access is None:
             return {}
         query = (
@@ -567,6 +577,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
             recordset.Close()
 
     def _database_state_nodes(self, _database: Path) -> tuple[DOMNode, ...]:
+        """Expose durable database state only to private completion checks."""
         state = self._order_state()
         attributes = {
             "order_exists": str(bool(state)).lower(),
@@ -585,6 +596,7 @@ class NorthwindOrderEnvironment(AccessDesktopEnvironment):
         )
 
     def _database_goal_satisfied(self, _database: Path) -> bool:
+        """Check task completion against durable database state."""
         if self.request is None:
             return False
         state = self._order_state()
@@ -612,6 +624,7 @@ class NorthwindOrderPlanner:
 
     @classmethod
     def goal(cls, request: NorthwindOrderRequest) -> Goal:
+        """Build the typed goal that represents the requested durable state."""
         customer = request.customer_name or request.customer_id
         employee = request.employee_name or request.employee_id
         shipper = request.shipper_name or request.shipper_id
@@ -636,6 +649,7 @@ class NorthwindOrderPlanner:
         contexts: tuple[ContextQuery, ...] = (),
         postconditions: tuple[Condition, ...] | None = None,
     ) -> PlanStep:
+        """Build one typed plan step for the deterministic Northwind baseline."""
         query = EntityQuery(
             semantic_id,
             role="textbox",
@@ -667,6 +681,7 @@ class NorthwindOrderPlanner:
         )
 
     def create_plan(self, goal: Goal, graph: SemanticSceneGraph) -> Plan:
+        """Create a typed plan for the current goal and world model."""
         if goal.name != self.GOAL_NAME:
             raise ValueError(f"unsupported Northwind order goal: {goal.name!r}")
         value_names = (

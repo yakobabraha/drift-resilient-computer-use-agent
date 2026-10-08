@@ -96,6 +96,7 @@ class StructuralLoop:
         submitted = time.perf_counter()
 
         def build() -> StructuralSnapshot:
+            """Build the component output from the supplied normalized inputs."""
             started = time.perf_counter()
             thread_name = threading.current_thread().name
             succeeded = False
@@ -187,12 +188,14 @@ class SupervisorLoop:
         *args: Any,
         **kwargs: Any,
     ) -> Future[T]:
+        """Submit work to the dedicated loop and return its completion handle."""
         with self._lock:
             self._next_sequence += 1
             sequence = self._next_sequence
         submitted = time.perf_counter()
 
         def invoke() -> T:
+            """Execute the supplied operation on this loop."""
             started = time.perf_counter()
             thread_name = threading.current_thread().name
             succeeded = False
@@ -225,6 +228,7 @@ class SupervisorLoop:
         *args: Any,
         **kwargs: Any,
     ) -> T:
+        """Invoke the supervisor loop synchronously from coordinator code."""
         return self.submit(operation, function, *args, **kwargs).result()
 
     def flush(self) -> None:
@@ -271,6 +275,7 @@ class AsyncLoopRuntime:
         )
 
     def metrics(self) -> LoopMetrics:
+        """Return a snapshot of loop activity and latency counters."""
         structural = self.structural.operations
         supervisor = self.supervisor.operations
         return LoopMetrics(

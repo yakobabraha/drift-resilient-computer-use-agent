@@ -51,6 +51,7 @@ Rules:
 
 @dataclass(frozen=True)
 class VLABaselineTrace:
+    """Represent VLABaselineTrace state within the resilient CUA pipeline."""
     attempt: int
     decision: VLAActionDecision
     action: Action
@@ -63,6 +64,7 @@ class VLABaselineTrace:
 
 @dataclass(frozen=True)
 class VLABaselineResult:
+    """Represent VLABaselineResult state within the resilient CUA pipeline."""
     instruction: str
     success: bool
     traces: tuple[VLABaselineTrace, ...]
@@ -116,6 +118,7 @@ class EndToEndVLABaseline:
 
     @staticmethod
     def _usage_value(usage: Any, name: str) -> int:
+        """Read a token counter across supported SDK response shapes."""
         if usage is None:
             return 0
         if isinstance(usage, dict):
@@ -131,6 +134,7 @@ class EndToEndVLABaseline:
 
     @staticmethod
     def _visible_change(before: Observation, after: Observation) -> bool:
+        """Measure whether the screenshot visibly reacted to the last action."""
         if before.screenshot.shape != after.screenshot.shape:
             return True
         difference = np.abs(
@@ -147,6 +151,7 @@ class EndToEndVLABaseline:
         history: list[dict[str, Any]],
         attempt: int,
     ) -> tuple[VLAActionDecision, float, int, int]:
+        """Ask the end-to-end baseline model for its next screenshot-grounded action."""
         if self.client is None:
             from openai import OpenAI
 
@@ -201,6 +206,7 @@ class EndToEndVLABaseline:
 
     @staticmethod
     def _action(decision: VLAActionDecision, observation: Observation) -> Action:
+        """Validate and convert the model decision into an executable environment action."""
         target = decision.target_name or "visual-target"
         if decision.action in {"click", "type", "hover"}:
             if decision.x is None or decision.y is None:
@@ -240,6 +246,7 @@ class EndToEndVLABaseline:
         *,
         seed: int = 0,
     ) -> VLABaselineResult:
+        """Execute this policy and return its complete trace."""
         instruction = instruction.strip()
         if not instruction:
             raise ValueError("instruction must not be empty")

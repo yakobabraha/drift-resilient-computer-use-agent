@@ -16,6 +16,7 @@ def _normalise(text: str) -> str:
 
 
 class SceneRelationType(str, Enum):
+    """Enumerate semantic and geometric relations in the scene graph."""
     CONTAINS = "contains"
     LABELS = "labels"
     SUBMITS = "submits"
@@ -26,6 +27,7 @@ class SceneRelationType(str, Enum):
 
 @dataclass(frozen=True)
 class SceneEntity:
+    """Represent a planner-addressable UI entity with confidence and properties."""
     entity_id: str
     kind: HierarchyNodeKind
     role: str
@@ -39,6 +41,7 @@ class SceneEntity:
 
 @dataclass(frozen=True)
 class SceneRelation:
+    """Represent a directed, confidence-bearing relation between two entities."""
     source_id: str
     relation: SceneRelationType
     target_id: str
@@ -64,6 +67,7 @@ class SemanticSceneGraph:
         *,
         outgoing: bool = True,
     ) -> tuple[SceneEntity, ...]:
+        """Return graph relations matching the requested direction and type."""
         relation_type = SceneRelationType(relation)
         if outgoing:
             ids = [
@@ -122,6 +126,7 @@ class SemanticSceneGraph:
         return 0.0
 
     def ancestors_of(self, entity_id: str) -> tuple[SceneEntity, ...]:
+        """Return contextual ancestors from nearest to farthest."""
         ancestors: list[SceneEntity] = []
         current_ids = [entity_id]
         seen = {entity_id}
@@ -139,6 +144,7 @@ class SemanticSceneGraph:
         return tuple(ancestors)
 
     def descendants_of(self, entity_id: str) -> tuple[SceneEntity, ...]:
+        """Return all descendants reachable from the selected node."""
         descendants: list[SceneEntity] = []
         current_ids = [entity_id]
         seen = {entity_id}
@@ -169,6 +175,7 @@ class SemanticSceneGraph:
         enabled: bool | None = None,
         properties: Mapping[str, str] | None = None,
     ) -> tuple[SceneEntity, ...]:
+        """Find nodes that satisfy the supplied semantic and structural filters."""
         expected_kind = HierarchyNodeKind(kind) if kind is not None else None
         expected_role = _normalise(role or "")
         expected_name = _normalise(name or "")
@@ -195,6 +202,7 @@ class SemanticSceneGraph:
         return tuple(sorted(matches, key=lambda item: (item.bounds.y, item.bounds.x)))
 
     def blockers_of(self, entity_id: str) -> tuple[SceneEntity, ...]:
+        """Return visible entities that obstruct the selected target."""
         targets = {entity_id}
         targets.update(item.entity_id for item in self.ancestors_of(entity_id))
         blocker_ids = {
@@ -223,6 +231,7 @@ class SemanticSceneGraphBuilder:
         node_id: str,
         kind: HierarchyNodeKind,
     ) -> UIHierarchyNode | None:
+        """Find the closest hierarchy ancestor already represented in the graph."""
         return next(
             (item for item in hierarchy.ancestors_of(node_id) if item.kind == kind),
             None,
@@ -279,6 +288,7 @@ class SemanticSceneGraphBuilder:
 
     @staticmethod
     def _node_confidence(node: UIHierarchyNode) -> float:
+        """Propagate perception and hierarchy uncertainty into a graph entity."""
         try:
             perceptual = float(node.attributes.get("perception-confidence", "1.0"))
         except ValueError:
@@ -289,6 +299,7 @@ class SemanticSceneGraphBuilder:
         )
 
     def build(self, hierarchy: UIHierarchy) -> SemanticSceneGraph:
+        """Translate the hierarchy into entities and confidence-bearing contextual relations."""
         entities = {
             node.node_id: SceneEntity(
                 entity_id=node.node_id,
@@ -315,6 +326,7 @@ class SemanticSceneGraphBuilder:
             confidence: float,
             evidence: str,
         ) -> None:
+            """Add a relation once while retaining its strongest confidence value."""
             if source in entities and target in entities and source != target:
                 confidence = max(
                     0.0,

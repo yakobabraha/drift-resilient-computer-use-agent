@@ -69,6 +69,7 @@ class ActionMonitor:
 
     @staticmethod
     def _contains(bounds: Rect, point: tuple[int, int]) -> bool:
+        """Check whether one rectangle fully contains another."""
         x, y = point
         return (
             bounds.x <= x < bounds.x + bounds.width
@@ -105,6 +106,7 @@ class ActionMonitor:
 
     @staticmethod
     def _padded_crop(image: np.ndarray, bounds: Rect, padding: int) -> np.ndarray:
+        """Crop a target neighborhood while clamping it to screenshot bounds."""
         height, width = image.shape[:2]
         expanded = Rect(
             bounds.x - padding,
@@ -118,6 +120,7 @@ class ActionMonitor:
         ]
 
     def _change_score(self, before: np.ndarray, after: np.ndarray) -> float:
+        """Measure local visual reaction while discounting unrelated screen changes."""
         if before.shape != after.shape:
             return 1.0
         if before.size == 0:

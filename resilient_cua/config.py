@@ -1,3 +1,4 @@
+"""Define the shared thresholds and execution limits for the hybrid agent."""
 from dataclasses import dataclass
 
 

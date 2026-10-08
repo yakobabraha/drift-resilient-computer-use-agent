@@ -20,6 +20,7 @@ def _normalise(text: str) -> str:
 
 
 class HierarchyNodeKind(str, Enum):
+    """Classify synthesized hierarchy nodes by their structural role."""
     SCREEN = "screen"
     REGION = "region"
     FORM = "form"
@@ -35,6 +36,7 @@ class HierarchyNodeKind(str, Enum):
 
 @dataclass(frozen=True)
 class UIHierarchyNode:
+    """Represent one contextual node in the synthesized interface hierarchy."""
     node_id: str
     kind: HierarchyNodeKind
     role: str
@@ -50,6 +52,7 @@ class UIHierarchyNode:
 
 @dataclass(frozen=True)
 class UIHierarchy:
+    """Provide indexed traversal over a synthesized interface hierarchy."""
     root_id: str
     nodes: Mapping[str, UIHierarchyNode]
 
@@ -65,6 +68,7 @@ class UIHierarchy:
         return tuple(self.nodes[child_id] for child_id in node.child_ids)
 
     def ancestors_of(self, node_id: str) -> tuple[UIHierarchyNode, ...]:
+        """Return contextual ancestors from nearest to farthest."""
         ancestors: list[UIHierarchyNode] = []
         current = self.nodes[node_id]
         seen = {node_id}
@@ -76,6 +80,7 @@ class UIHierarchy:
         return tuple(ancestors)
 
     def descendants_of(self, node_id: str) -> tuple[UIHierarchyNode, ...]:
+        """Return all descendants reachable from the selected node."""
         descendants: list[UIHierarchyNode] = []
         pending = list(self.nodes[node_id].child_ids)
         while pending:
@@ -98,6 +103,7 @@ class UIHierarchy:
         name: str | None = None,
         within: str | None = None,
     ) -> tuple[UIHierarchyNode, ...]:
+        """Find nodes that satisfy the supplied semantic and structural filters."""
         expected_kind = HierarchyNodeKind(kind) if kind is not None else None
         expected_role = _normalise(role or "")
         expected_name = _normalise(name or "")
@@ -145,6 +151,7 @@ class VisualHierarchySynthesizer:
 
     @classmethod
     def _kind(cls, node: DOMNode) -> HierarchyNodeKind:
+        """Classify a percept as root, container, row, label, or actionable control."""
         role = node.role.casefold()
         tag = node.tag.casefold()
         if role in {"dialog", "alertdialog"} or tag == "dialog":
@@ -183,6 +190,7 @@ class VisualHierarchySynthesizer:
 
     @classmethod
     def _geometrically_contains(cls, outer: Rect, inner: Rect) -> bool:
+        """Check containment with tolerance for noisy visual detections."""
         if cls._area(outer) <= cls._area(inner):
             return False
         return (
@@ -194,6 +202,7 @@ class VisualHierarchySynthesizer:
 
     @staticmethod
     def _is_container(kind: HierarchyNodeKind) -> bool:
+        """Decide whether a node can provide structural context to descendants."""
         return kind in {
             HierarchyNodeKind.REGION,
             HierarchyNodeKind.FORM,
@@ -206,6 +215,7 @@ class VisualHierarchySynthesizer:
 
     @staticmethod
     def _union(first: Rect, second: Rect) -> Rect:
+        """Return the smallest rectangle containing all supplied bounds."""
         left = min(first.x, second.x)
         top = min(first.y, second.y)
         right = max(first.x + first.width, second.x + second.width)
@@ -268,6 +278,7 @@ class VisualHierarchySynthesizer:
         first_id: str,
         second_id: str,
     ) -> str | None:
+        """Find the nearest shared parent for contextually grouped controls."""
         first_ancestors: list[str] = []
         current = nodes[first_id]
         while current.parent_id is not None:
@@ -296,6 +307,7 @@ class VisualHierarchySynthesizer:
         cls,
         nodes: dict[str, UIHierarchyNode],
     ) -> None:
+        """Group labels and controls using containment, proximity, alignment, and row context."""
         labels = [
             node
             for node in nodes.values()
@@ -449,6 +461,7 @@ class VisualHierarchySynthesizer:
 
     @classmethod
     def _synthesize_rows(cls, nodes: dict[str, UIHierarchyNode]) -> None:
+        """Infer repeated row containers so identical controls can be addressed contextually."""
         parent_ids = [
             node.node_id
             for node in nodes.values()
@@ -591,6 +604,7 @@ class VisualHierarchySynthesizer:
             children.setdefault(parent_by_id[node.node_id], []).append(node.node_id)
 
         def ordered(ids: Iterable[str]) -> tuple[str, ...]:
+            """Return hierarchy nodes in stable visual reading order."""
             return tuple(
                 sorted(
                     ids,

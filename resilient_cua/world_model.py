@@ -16,6 +16,7 @@ from .scene_graph import SemanticSceneGraph, SemanticSceneGraphBuilder
 
 @dataclass(frozen=True)
 class StructuralWorldModel:
+    """Bundle an observation with its hierarchy and semantic scene graph."""
     observation_step: int
     observation_timestamp: float
     hierarchy: UIHierarchy
@@ -47,6 +48,7 @@ class StructuralMediator:
         )
 
     def analyze(self, observation: Observation) -> StructuralWorldModel:
+        """Run affordance fusion, hierarchy synthesis, and scene-graph construction for one observation."""
         integration = self.affordance_integrator.integrate(observation)
         hierarchy = self.hierarchy_synthesizer.synthesize(
             observation,

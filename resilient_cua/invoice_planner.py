@@ -18,11 +18,13 @@ from .scene_graph import SemanticSceneGraph
 
 
 class InvoicePlanningError(ValueError):
+    """Represent InvoicePlanningError state within the resilient CUA pipeline."""
     pass
 
 
 @dataclass(frozen=True)
 class _InvoiceField:
+    """Represent InvoiceField state within the resilient CUA pipeline."""
     parameter: str
     semantic_name: str
     control_name: str
@@ -54,6 +56,7 @@ class InvoicePlanner:
 
     @classmethod
     def _form_query(cls) -> EntityQuery:
+        """Build the query that identifies the invoice form container."""
         return EntityQuery(
             "Invoice form",
             entity_id=cls.FORM_ID,
@@ -62,6 +65,7 @@ class InvoicePlanner:
 
     @classmethod
     def _field_query(cls, field: _InvoiceField) -> EntityQuery:
+        """Build a contextual query for one labeled invoice input field."""
         return EntityQuery(
             field.semantic_name,
             kind=HierarchyNodeKind.CONTROL,
@@ -72,6 +76,7 @@ class InvoicePlanner:
 
     @classmethod
     def _submit_query(cls) -> EntityQuery:
+        """Build a safe semantic query for the non-destructive submit control."""
         return EntityQuery(
             "Submit invoice",
             kind=HierarchyNodeKind.CONTROL,
@@ -82,6 +87,7 @@ class InvoicePlanner:
 
     @staticmethod
     def _status_query() -> EntityQuery:
+        """Build the query used to verify the submitted status message."""
         return EntityQuery(
             "Invoice status",
             kind=HierarchyNodeKind.STATUS,
@@ -104,6 +110,7 @@ class InvoicePlanner:
     def _value_equals(
         query: EntityQuery, expected: str, description: str
     ) -> Condition:
+        """Build a postcondition requiring a field to hold the authorized value."""
         return Condition(
             ConditionKind.PROPERTY_EQUALS,
             query,
@@ -114,6 +121,7 @@ class InvoicePlanner:
 
     @classmethod
     def _goal_satisfied(cls, graph: SemanticSceneGraph) -> bool:
+        """Build the task-level condition proving durable completion."""
         status = cls._status_query()
         complete_flag = Condition(
             ConditionKind.PROPERTY_EQUALS,
@@ -130,6 +138,7 @@ class InvoicePlanner:
 
     @classmethod
     def _validate_goal(cls, goal: Goal) -> None:
+        """Validate goal before accepting model-produced state."""
         if goal.name != cls.GOAL_NAME:
             raise InvoicePlanningError(
                 f"InvoicePlanner cannot handle goal {goal.name!r}"
@@ -143,6 +152,7 @@ class InvoicePlanner:
             )
 
     def create_plan(self, goal: Goal, graph: SemanticSceneGraph) -> Plan:
+        """Create a typed plan for the current goal and world model."""
         self._validate_goal(goal)
         if self._goal_satisfied(graph):
             return Plan(goal, (), self.PLANNER_NAME)

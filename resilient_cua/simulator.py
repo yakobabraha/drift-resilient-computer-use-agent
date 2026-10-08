@@ -1,3 +1,4 @@
+"""Provide a deterministic enterprise-UI simulator for unit tests and controlled drift experiments."""
 from __future__ import annotations
 
 import random
@@ -11,6 +12,7 @@ from .models import Action, ActionType, DOMNode, Observation, Rect, Task
 
 
 class DriftType(str, Enum):
+    """Represent DriftType state within the resilient CUA pipeline."""
     NONE = "none"
     RELOCATION = "relocation"
     STYLE = "style"
@@ -20,6 +22,7 @@ class DriftType(str, Enum):
 
 @dataclass(frozen=True)
 class DriftSchedule:
+    """Represent DriftSchedule state within the resilient CUA pipeline."""
     probability: float = 0.45
     types: tuple[DriftType, ...] = (
         DriftType.RELOCATION,
@@ -31,6 +34,7 @@ class DriftSchedule:
 
 @dataclass
 class UIElement:
+    """Represent UIElement state within the resilient CUA pipeline."""
     semantic_id: str
     role: str
     label: str
@@ -57,6 +61,7 @@ class EnterpriseUISimulator:
         self._last_drift_step = -1
 
     def reset(self, task: Task, seed: int = 0) -> Observation:
+        """Reset the environment and return its first observable state."""
         self._rng.seed(seed)
         self._task = task
         self._cursor = 0
@@ -77,6 +82,7 @@ class EnterpriseUISimulator:
         return self.observe()
 
     def _apply_drift(self) -> None:
+        """Apply the seeded simulator perturbation before producing an observation."""
         self._perturbed = False
         self._popup = False
         if (
@@ -112,6 +118,7 @@ class EnterpriseUISimulator:
         self._perturbed = True
 
     def observe(self) -> Observation:
+        """Capture the current environment state for perception and monitoring."""
         self._apply_drift()
         image = np.full((self.HEIGHT, self.WIDTH, 3), 245, dtype=np.uint8)
         nodes: list[DOMNode] = []
@@ -160,6 +167,7 @@ class EnterpriseUISimulator:
         )
 
     def execute(self, action: Action) -> bool:
+        """Deliver the requested action and return the resulting observation."""
         self._step += 1
         if action.kind in {ActionType.FAIL, ActionType.WAIT}:
             return False

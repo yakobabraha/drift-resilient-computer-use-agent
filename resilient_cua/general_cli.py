@@ -31,6 +31,7 @@ class ConsoleObserver:
     """Print plans and monitored attempts without affecting agent control."""
 
     def plan_created(self, revision: int, plan: Plan) -> None:
+        """Report the newly accepted plan through the command-line observer."""
         if plan.complete:
             print(f"[plan {revision}] goal satisfied", flush=True)
             return
@@ -44,6 +45,7 @@ class ConsoleObserver:
             )
 
     def attempt_completed(self, trace: PlanExecutionTrace) -> None:
+        """Report one monitored execution attempt through the command-line observer."""
         verdict = "accepted" if trace.accepted else "not accepted"
         if trace.epistemic_action:
             verdict = (
@@ -64,6 +66,7 @@ class ConsoleObserver:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Define the supported command-line interface for the general agent runner."""
     parser = argparse.ArgumentParser(
         prog="resilient-cua",
         description=(
@@ -119,6 +122,7 @@ def _source_root() -> Path:
 
 
 def _load_dotenv_if_available(root: Path) -> None:
+    """Load optional local credentials without making dotenv a core dependency."""
     try:
         from dotenv import load_dotenv
     except ImportError:
@@ -130,6 +134,7 @@ def _load_dotenv_if_available(root: Path) -> None:
 
 
 def _default_example_page(root: Path) -> Path | None:
+    """Return the controlled invoice page used by the default CLI example."""
     candidates = (
         Path.cwd() / "demos" / "invoice_app.html",
         root / "demos" / "invoice_app.html",
@@ -138,6 +143,7 @@ def _default_example_page(root: Path) -> Path | None:
 
 
 def page_with_drift(page: str | Path, drift: str, intensity: int) -> str:
+    """Encode the selected deterministic drift settings into the demo URL."""
     raw = str(page)
     if not raw.startswith(("http://", "https://", "file://")):
         raw = Path(raw).expanduser().resolve().as_uri()
@@ -152,6 +158,7 @@ def page_with_drift(page: str | Path, drift: str, intensity: int) -> str:
 
 
 def _environment(args: argparse.Namespace, root: Path):
+    """Construct the environment selected by the validated CLI arguments."""
     if args.pip_mode:
         from .pip_session import PipDesktopEnvironment
 
@@ -178,6 +185,7 @@ def _environment(args: argparse.Namespace, root: Path):
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Validate command-line arguments and run the selected experiment."""
     args = build_parser().parse_args(argv)
     if args.episodes < 1:
         raise SystemExit("--episodes must be positive")

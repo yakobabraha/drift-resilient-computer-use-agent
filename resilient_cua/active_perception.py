@@ -60,6 +60,7 @@ class ActivePerceptionPolicy:
         blocked: bool,
         trusted_visual_anchor: bool = False,
     ) -> ActivePerceptionDecision | None:
+        """Choose a bounded wait, scroll, or hover that can reduce grounding uncertainty."""
         if attempt >= self.config.max_attempts_per_step or blocked:
             return None
 

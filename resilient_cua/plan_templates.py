@@ -15,6 +15,7 @@ class PlanTemplateError(ValueError):
 
 
 def _clean_bindings(bindings: Mapping[str, str]) -> dict[str, str]:
+    """Normalize task bindings before compiling or reusing a plan template."""
     cleaned = {
         str(key).strip(): str(value)
         for key, value in bindings.items()
@@ -46,6 +47,7 @@ class VerifiedPlanTemplate:
         plan: Plan,
         bindings: Mapping[str, str],
     ) -> "VerifiedPlanTemplate":
+        """Convert a verified plan into a reusable structure with record-value placeholders."""
         values = _clean_bindings(bindings)
         slots: list[tuple[str, str]] = []
         used_keys: set[str] = set()
@@ -78,6 +80,7 @@ class VerifiedPlanTemplate:
         condition: Condition,
         bindings: Mapping[str, str],
     ) -> Condition:
+        """Replace one condition placeholder with the current authorized value."""
         source_to_key = {value: key for key, value in self.source_values}
         key = source_to_key.get(condition.expected_value or "")
         if key is None:
@@ -85,6 +88,7 @@ class VerifiedPlanTemplate:
         return replace(condition, expected_value=bindings[key])
 
     def bind(self, goal: Goal, bindings: Mapping[str, str]) -> Plan:
+        """Bind the current task values into a previously verified plan template."""
         values = _clean_bindings(bindings)
         missing = [key for key in self.binding_keys if key not in values]
         if missing:
@@ -190,6 +194,7 @@ class ReusablePlanTemplatePlanner:
         self._bindings = _clean_bindings(bindings)
 
     def _require_bindings(self) -> dict[str, str]:
+        """Require task bindings before a reusable template can be selected."""
         if self._bindings is None:
             raise PlanTemplateError(
                 "set_bindings() must be called before each template-planner episode"
@@ -197,6 +202,7 @@ class ReusablePlanTemplatePlanner:
         return self._bindings
 
     def start_episode(self, goal: Goal) -> None:
+        """Initialize episode-local state while retaining reusable knowledge."""
         self._require_bindings()
         self._candidate = None
         self._used_template = False
@@ -205,6 +211,7 @@ class ReusablePlanTemplatePlanner:
             start(goal)
 
     def create_plan(self, goal: Goal, graph: SemanticSceneGraph) -> Plan:
+        """Reuse a validated template when possible and otherwise call the base planner once."""
         bindings = self._require_bindings()
         if self.template is not None:
             try:
@@ -236,6 +243,7 @@ class ReusablePlanTemplatePlanner:
         reason: str,
     ) -> Plan:
         # Replanning is evidence that the cached workflow is no longer valid.
+        """Create a corrected remaining plan from the latest failure evidence."""
         if self.template is not None:
             self.template_invalidations += 1
         self.template = None
@@ -253,6 +261,7 @@ class ReusablePlanTemplatePlanner:
         return plan
 
     def finish_episode(self, goal: Goal, success: bool) -> None:
+        """Finalize reusable state after the episode outcome is known."""
         finish = getattr(self.planner, "finish_episode", None)
         if callable(finish):
             finish(goal, success)

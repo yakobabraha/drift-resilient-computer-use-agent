@@ -1,3 +1,4 @@
+"""Maintain structural affordances and verified visual anchors for fast-path grounding."""
 from __future__ import annotations
 
 import json
@@ -40,6 +41,7 @@ class DOMTransducer:
 
     @staticmethod
     def _semantic_confidence(target: str, name: str, source_id: str) -> float:
+        """Estimate label agreement between a target hint and a structural node."""
         target_tokens = set(_normalise(target).split())
         name_tokens = set(_normalise(name).split())
         overlap = len(target_tokens & name_tokens) / max(
@@ -52,6 +54,7 @@ class DOMTransducer:
         return min(1.0, 0.25 + 0.5 * exact + 0.25 * overlap)
 
     def transduce(self, nodes: tuple[DOMNode, ...], target: str) -> tuple[Affordance, ...]:
+        """Prune raw structural nodes into compact planner-facing affordances."""
         affordances: list[Affordance] = []
         for node in nodes:
             if not node.visible or node.role not in self.INTERACTIVE_ROLES:
@@ -75,6 +78,7 @@ class DOMTransducer:
         affordances: tuple[IntegratedAffordance, ...],
         target: str,
     ) -> tuple[Affordance, ...]:
+        """Convert fused affordances into the planner-facing structural representation."""
         ranked: list[Affordance] = []
         for item in affordances:
             if item.role not in self.INTERACTIVE_ROLES or not item.enabled:
@@ -145,6 +149,7 @@ class AnchorCache:
         mask_action_interior: bool | None = None,
         require_semantic_context: bool | None = None,
     ) -> Anchor | None:
+        """Crop and version a target template only after the corresponding action was verified."""
         existing = self._anchors.get(semantic_id)
         if mask_action_interior is None:
             mask_action_interior = bool(
@@ -237,6 +242,7 @@ class AnchorCache:
         return anchor
 
     def invalidate(self, semantic_id: str, reason: str) -> bool:
+        """Prevent an unreliable cached entry from driving the fast path."""
         anchor = self._anchors.pop(semantic_id, None)
         if anchor is None:
             return False
@@ -310,6 +316,7 @@ class AnchorCache:
 
     @classmethod
     def load(cls, config: AgentConfig, path: str | Path) -> "AnchorCache":
+        """Restore previously serialized state after validating its structure."""
         source = Path(path)
         cache = cls(config)
         with np.load(source, allow_pickle=False) as payload:
@@ -356,6 +363,7 @@ class AnchorCache:
         semantic_id: str,
         screenshot: np.ndarray,
     ) -> AnchorMatch:
+        """Search near the prior position and score the best visual template match."""
         anchor = self._anchors.get(semantic_id)
         if anchor is None:
             return AnchorMatch(semantic_id, None, 0.0, "cache-miss")
@@ -421,6 +429,7 @@ class AnchorCache:
         bounds: Rect,
         padding: int,
     ) -> tuple[np.ndarray, Rect]:
+        """Crop an image and return the exact clamped rectangle used."""
         height, width = image.shape[:2]
         rect = Rect(
             bounds.x - padding,
@@ -441,6 +450,7 @@ class AnchorCache:
 
     @staticmethod
     def _comparison_mask(anchor: Anchor) -> np.ndarray | None:
+        """Suppress transient pixels such as carets and hover highlights during template comparison."""
         if not anchor.mask_action_interior:
             return None
         height, width = anchor.template.shape[:2]
@@ -475,6 +485,7 @@ class AnchorCache:
         *,
         mask: np.ndarray | None = None,
     ) -> float:
+        """Compare template and candidate pixels after transient masking."""
         if candidate.shape != template.shape or candidate.size == 0:
             return 0.0
         candidate_f = cls._gray(candidate).astype(np.float64, copy=False)
@@ -542,6 +553,7 @@ class AnchorCache:
             )
 
             def window_sum(table: np.ndarray) -> np.ndarray:
+                """Evaluate all template-sized sums from an integral image."""
                 return (
                     table[th:, tw:]
                     - table[:-th, tw:]
@@ -578,6 +590,7 @@ class AnchorCache:
 
 @dataclass(frozen=True)
 class HybridPerception:
+    """Fuse semantic graph grounding with cached visual-anchor evidence."""
     transducer: DOMTransducer
     anchors: AnchorCache
     config: AgentConfig
@@ -732,6 +745,7 @@ class HybridPerception:
         mask_action_interior: bool | None = None,
         require_semantic_context: bool | None = None,
     ) -> Anchor | None:
+        """Commit a supervisor repair as a new anchor only after monitored success."""
         return self.anchors.learn(
             target,
             observation.screenshot,

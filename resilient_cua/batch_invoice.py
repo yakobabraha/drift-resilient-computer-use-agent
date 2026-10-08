@@ -77,6 +77,7 @@ class InvoiceBatchEntryResult:
 
     @property
     def success(self) -> bool:
+        """Report whether all records in this result completed successfully."""
         return (
             self.error is None
             and not self.safety_events
@@ -86,6 +87,7 @@ class InvoiceBatchEntryResult:
 
 @dataclass(frozen=True)
 class InvoiceBatchResult:
+    """Represent InvoiceBatchResult state within the resilient CUA pipeline."""
     entries: tuple[InvoiceBatchEntryResult, ...]
 
     @property

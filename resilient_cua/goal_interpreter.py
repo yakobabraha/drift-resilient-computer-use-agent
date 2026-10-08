@@ -24,6 +24,7 @@ class GoalInterpretationError(ValueError):
 
 
 class GoalInterpreter(Protocol):
+    """Define the conversion from natural-language requests to typed goals."""
     def interpret(self, instruction: str) -> Goal: ...
 
 
@@ -46,6 +47,7 @@ class InvoiceGoalSpec(BaseModel):
     @field_validator("amount")
     @classmethod
     def _normalise_amount(cls, value: str) -> str:
+        """Normalize external values into the canonical internal representation."""
         cleaned = re.sub(r"(?i)\b(?:eur|euro|euros)\b", "", value)
         cleaned = cleaned.replace("€", "").replace(" ", "").replace(",", ".")
         try:
@@ -59,6 +61,7 @@ class InvoiceGoalSpec(BaseModel):
     @field_validator("due_date")
     @classmethod
     def _validate_due_date(cls, value: str) -> str:
+        """Validate due date before accepting model-produced state."""
         cleaned = value.strip().strip(".,;")
         try:
             return date.fromisoformat(cleaned).isoformat()
@@ -99,6 +102,7 @@ class RuleBasedInvoiceGoalInterpreter:
     }
 
     def interpret(self, instruction: str) -> Goal:
+        """Convert the supplied instruction into a validated typed goal."""
         if not instruction.strip():
             raise GoalInterpretationError("instruction must not be empty")
         values: dict[str, str] = {}
@@ -158,6 +162,7 @@ class OpenAIInvoiceGoalInterpreter:
         return int(value or 0)
 
     def interpret(self, instruction: str) -> Goal:
+        """Convert the supplied instruction into a validated typed goal."""
         if not instruction.strip():
             raise GoalInterpretationError("instruction must not be empty")
         response = self.client.responses.parse(

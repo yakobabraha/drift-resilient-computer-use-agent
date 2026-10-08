@@ -190,6 +190,7 @@ def _normalise(text: str) -> str:
 
 
 def _semantic_match(target: str | None, descriptor: dict[str, Any] | None) -> bool:
+    """Compare observed control semantics with the requested task target."""
     if target is None:
         return True
     if not descriptor:
@@ -214,6 +215,7 @@ def _destructive_action_authorized(
     semantic_target: str | None,
     descriptor: dict[str, Any] | None,
 ) -> bool:
+    """Require explicit goal authorization before executing a destructive control."""
     if not descriptor or descriptor.get("safety_risk") != "destructive":
         return True
     requested = set(_normalise(semantic_target or "").split())
@@ -286,6 +288,7 @@ class PlaywrightEnvironment:
         return self._page
 
     def _start(self) -> None:
+        """Start the controlled browser and create its page on demand."""
         if self._playwright is not None:
             return
         self._playwright = sync_playwright().start()
@@ -298,6 +301,7 @@ class PlaywrightEnvironment:
         self._page.set_default_timeout(self.navigation_timeout_ms)
 
     def _url(self, seed: int) -> str:
+        """Construct the controlled page URL and deterministic drift query."""
         raw = str(self.page_source)
         if raw.startswith(("http://", "https://", "file://", "data:")):
             url = raw
@@ -317,6 +321,7 @@ class PlaywrightEnvironment:
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
     def reset(self, task: Task, seed: int = 0) -> Observation:
+        """Reset the environment and return its first observable state."""
         self._start()
         self._reset_index += 1
         self._active_reset_query = (
@@ -336,6 +341,7 @@ class PlaywrightEnvironment:
         return self.observe()
 
     def observe(self) -> Observation:
+        """Capture the screenshot and structural controls without exposing benchmark target answers."""
         raw_nodes = self.page.evaluate(_UI_NODE_SCRIPT)
         nodes: list[DOMNode] = []
         for raw in raw_nodes:
@@ -440,6 +446,7 @@ class PlaywrightEnvironment:
         return self.completion_check is not None or self.completion_selector is not None
 
     def _application_complete(self) -> bool:
+        """Evaluate the configured private application completion predicate."""
         if self.completion_check is not None:
             return bool(self.completion_check(self.page))
         if self.completion_selector is None:
@@ -452,6 +459,7 @@ class PlaywrightEnvironment:
         return self.completion_text in locator.first.inner_text()
 
     def execute(self, action: Action) -> bool:
+        """Deliver an action to the browser and report command-level evidence to the monitor."""
         expected = None
         if self._task is not None and self._cursor < len(self._task.steps):
             expected = self._task.steps[self._cursor]
@@ -542,6 +550,7 @@ class PlaywrightEnvironment:
         return self._task is not None and self._cursor >= len(self._task.steps)
 
     def close(self) -> None:
+        """Release resources owned by this component."""
         if self._context is not None:
             self._context.close()
         if self._browser is not None:

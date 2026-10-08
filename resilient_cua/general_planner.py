@@ -81,6 +81,7 @@ class PlannerContextSpec(BaseModel):
 
     @model_validator(mode="after")
     def _property_pair(self) -> "PlannerContextSpec":
+        """Validate and return a context property constraint."""
         if (self.property_name is None) != (self.expected_value is None):
             raise ValueError(
                 "context property_name and expected_value must be supplied together"
@@ -88,6 +89,7 @@ class PlannerContextSpec(BaseModel):
         return self
 
     def to_query(self) -> ContextQuery:
+        """Convert model-produced context constraints into a typed entity query."""
         return ContextQuery(
             self.semantic_id or self.semantic_name,
             kind=HierarchyNodeKind(self.kind_hint) if self.kind_hint else None,
@@ -133,6 +135,7 @@ class PlannerConditionSpec(BaseModel):
 
     @model_validator(mode="after")
     def _condition_fields(self) -> "PlannerConditionSpec":
+        """Return only the model fields relevant to this predicate kind."""
         if self.kind in {"property_equals", "numeric_equals"} and not self.property_name:
             raise ValueError(f"{self.kind} requires property_name")
         if self.kind in {"property_equals", "numeric_equals", "name_contains"}:
@@ -141,6 +144,7 @@ class PlannerConditionSpec(BaseModel):
         return self
 
     def to_condition(self) -> Condition:
+        """Convert model-produced predicate data into a deterministic condition."""
         identity = self.semantic_id or self.semantic_name
         return Condition(
             ConditionKind(self.kind),
@@ -199,6 +203,7 @@ class GeneralPlanDecision(BaseModel):
 
     @model_validator(mode="after")
     def _shape_matches_status(self) -> "GeneralPlanDecision":
+        """Check whether structured model output is consistent with its status flag."""
         if self.status == "plan" and not self.steps:
             raise ValueError("plan decisions require at least one step")
         if self.status == "complete" and self.steps:
@@ -232,6 +237,7 @@ Security and architecture rules:
 
 @dataclass(frozen=True)
 class GeneralPlannerConfig:
+    """Configure model selection and bounds for general plan generation."""
     max_entities: int = 48
     max_ancestor_depth: int = 6
     history_limit: int = 8
@@ -282,6 +288,7 @@ class GeneralPlanValidator:
 
     @staticmethod
     def _value_is_authorized(goal: Goal, value: str) -> bool:
+        """Ensure a type action uses a value supplied by the user goal."""
         proposed = _normalise(value)
         if not proposed:
             return False
@@ -300,6 +307,7 @@ class GeneralPlanValidator:
         graph: SemanticSceneGraph,
         specs: list[PlannerConditionSpec],
     ) -> None:
+        """Validate condition ids before accepting model-produced state."""
         for spec in specs:
             if not spec.entity_id:
                 continue
@@ -317,6 +325,7 @@ class GeneralPlanValidator:
 
     @staticmethod
     def _default_preconditions(query: EntityQuery) -> tuple[Condition, ...]:
+        """Supply conservative visibility and enabled checks when none were declared."""
         return (
             Condition(ConditionKind.EXISTS, query, description="Target exists"),
             Condition(ConditionKind.ENABLED, query, description="Target is enabled"),
@@ -422,6 +431,7 @@ class GeneralPlanValidator:
         *,
         first: bool,
     ) -> PlanStep:
+        """Convert one model-produced step into typed queries, actions, and checkable conditions."""
         if spec.target_entity_id:
             observed = graph.get(spec.target_entity_id)
             if observed is None:
@@ -536,6 +546,7 @@ class GeneralPlanValidator:
         graph: SemanticSceneGraph,
         decision: GeneralPlanDecision,
     ) -> Plan:
+        """Reject unsafe or malformed model output and return an executable whole plan."""
         self._validate_condition_ids(graph, decision.completion_conditions)
         goal_conditions = tuple(
             item.to_condition() for item in decision.completion_conditions
@@ -662,6 +673,7 @@ class OpenAIGeneralPlanner:
     def _goal_key(
         goal: Goal,
     ) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+        """Create a stable cache key from goal semantics rather than application identity."""
         return (
             _normalise(goal.name),
             _normalise(goal.instruction),
@@ -723,6 +735,7 @@ class OpenAIGeneralPlanner:
             self._validated_plan_cache.pop(key, None)
 
     def observe_outcome(self, trace: Any) -> None:
+        """Update planner state from a monitored execution outcome."""
         self.history.append(
             {
                 "step_id": trace.plan_step_id,
@@ -798,6 +811,7 @@ class OpenAIGeneralPlanner:
         return (tier, -entity.bounds.y, entity.bounds.x, entity.entity_id)
 
     def _graph_payload(self, graph: SemanticSceneGraph) -> dict[str, Any]:
+        """Serialize only the compact hierarchy and scene-graph evidence needed for planning."""
         entities = []
         ordered = sorted(
             (
@@ -883,6 +897,7 @@ class OpenAIGeneralPlanner:
 
     @staticmethod
     def _remaining_payload(plan: Plan) -> list[dict[str, Any]]:
+        """Serialize the uncompleted plan suffix for exception-driven replanning."""
         return [
             {
                 "step_id": step.step_id,
@@ -900,6 +915,7 @@ class OpenAIGeneralPlanner:
         graph: SemanticSceneGraph,
         validation_feedback: str | None,
     ) -> str:
+        """Build the application-independent planning prompt from the goal and perceived graph."""
         payload: dict[str, Any] = {
             "goal": {
                 "name": goal.name,
@@ -926,6 +942,7 @@ class OpenAIGeneralPlanner:
         graph: SemanticSceneGraph,
         validation_feedback: str | None,
     ) -> GeneralPlanDecision:
+        """Request structured planner output and account for the model usage."""
         started = time.perf_counter()
         context = self._context(goal, graph, validation_feedback)
         self.last_context_characters = len(context)
@@ -955,6 +972,7 @@ class OpenAIGeneralPlanner:
         return parsed
 
     def create_plan(self, goal: Goal, graph: SemanticSceneGraph) -> Plan:
+        """Generate and validate a whole plan from the goal and current scene graph."""
         key = self._goal_key(goal)
         if self._episode_goal_key is None:
             self._episode_goal_key = key
@@ -997,6 +1015,7 @@ class OpenAIGeneralPlanner:
         remaining_plan: Plan,
         reason: str,
     ) -> Plan:
+        """Replace the remaining workflow after repeated monitored execution failures."""
         if self._episode_goal_key is not None:
             self._validated_plan_cache.pop(self._episode_goal_key, None)
         self._episode_initial_plan = None
