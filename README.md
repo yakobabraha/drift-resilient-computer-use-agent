@@ -1,65 +1,69 @@
 # Drift-Resilient Computer-Use Agent
 
-A research prototype of a hierarchical hybrid computer-use agent that remains
-safe and efficient under user-interface drift. It combines fast verified visual
-anchors with hybrid perception, a semantic world model, whole-plan reasoning,
-active perception, monitored execution, and VLM recovery.
+A hierarchical hybrid AI agent that adapts to changes in graphical user interfaces without asking a vision-language model to ground every action.
 
-The implementation follows the four patterns described by Gidey et al.:
+Developed as my bachelor's thesis implementation at the **Technical University of Munich (TUM)**. The project investigates how computer-use agents can recover from UI drift while retaining the speed of deterministic execution.
 
-1. **Hybrid Affordance Integration** fuses DOM or UIA structure, visual
-   UI-object detection, and OCR into normalized affordances.
-2. **Visual Hierarchy Synthesis** groups flat percepts into forms, dialogs,
-   rows, labels, controls, and other contextual regions.
-3. **Semantic Scene Graph** represents entities and relations for grounding,
-   planning, safety checks, and postcondition evaluation.
-4. **Adaptive Visual Anchoring** uses verified cached templates on the reflex
-   path and invokes the VLM supervisor only when confidence drops or monitored
-   execution fails.
+**Python · OpenAI API · Playwright · Windows UI Automation · RapidOCR · NumPy/FFT · Pydantic · pytest**
 
-This public portfolio release of the bachelor thesis implementation excludes
-the optional third-party isolated-session integration and the supplied desktop
-benchmark database. The core agent, browser benchmark and evaluation remain.
+## Demo
+
+![Computer-use agent demonstration](docs/assets/demo.gif)
+
+## Why this project?
+
+Traditional robotic process automation (RPA) is fast but brittle when controls move, change appearance, or become obstructed. Vision-language-model (VLM) agents can reason about unfamiliar screens, but repeated inference introduces latency and cost.
+
+This prototype combines both approaches: a VLM generates a semantic plan, verified visual anchors support a deterministic fast path, and an adaptive recovery mechanism repairs grounding when the interface changes.
+
+## Key results
+
+In a controlled batch of 20 invoice-entry tasks, relocation and style drift were introduced at invoice 11.
+
+| Metric | Recorded result |
+| --- | ---: |
+| Hybrid benchmark completion | **20/20** |
+| Coordinate-replay RPA completion | 10/20 |
+| Hybrid total wall-clock time | **198.348 s** |
+| Warm median before drift | 0.800 s |
+| Warm median after recovery | **0.793 s** |
+| Planner calls across the batch | 1 |
+| VLM grounding/recovery calls | 10 |
+
+A VLA baseline projection, calculated from measured single-episode medians, yields 503.710 s for 20 invoices. The projected VLA total was **2.54x the measured hybrid total** (60.6% lower wall-clock time for the hybrid relative to the projection). This is not a measured 20-invoice VLA comparison. The hybrid paid a substantial initial learning and drift-repair cost before returning to sub-second warm execution.
+
+In a separate destructive-control substitution benchmark, coordinate RPA triggered the simulated Delete control in 20/20 trials; the hybrid triggered it in 0/5 and the VLA baseline in 0/3. These are small, controlled samples, not a general safety guarantee.
+
+Results use the original benchmark success predicates, rather than an independent comparison of every submitted invoice field. See [limitations](#limitations), the [full evaluation report](results/evaluation/evaluation_report.md), [aggregate metrics](results/evaluation/final_metrics.csv), and [evaluation protocol](docs/evaluation-protocol.md).
 
 ## Architecture
 
-```text
-Screenshot + DOM/UIA
-        |
-        v
-Hybrid affordance integration
-        |
-        v
-Visual hierarchy -> Semantic Scene Graph
-        |                       |
-        |                       v
-        |               Whole-plan supervisor
-        |                       |
-        v                       v
-Visual-anchor reflex ----> ExecutionCoordinator
-                                |
-                                v
-                  ActionMonitor + postconditions
-                                |
-                    verified anchor update
-```
+### 1. Observe, perceive and plan
 
-`ExecutionCoordinator` retains the whole plan and processes one semantic step
-at a time. A step advances only when command delivery, visible UI reaction, and
-its semantic postcondition agree. Local recovery is attempted first; repeated
-failure triggers exceptional replanning of the remaining workflow.
+![Architecture overview: environment observation, hybrid perception, semantic world model and planning](docs/assets/architecture-planning.png)
 
-## Requirements
+The agent combines screenshots with structured UI information (DOM or Windows UI Automation), visual object detection and OCR. The resulting hierarchy and semantic scene graph expose relative targets and relationships, allowing the foundation-model planner to produce semantic steps instead of fixed coordinates.
 
-- Python 3.11 or newer;
-- an OpenAI API key for planning and visual recovery;
-- Chromium for the browser experiments;
-- Windows, Microsoft Access, and your own compatible Northwind database for the optional desktop case study.
+### 2. Ground, execute, monitor and recover
 
-## Installation
+![Execution loop: cached anchors, confidence-based routing, active perception, action monitoring and recovery](docs/assets/architecture-execution.png)
 
-Create and activate a virtual environment, then install the package with the
-extras needed for the browser experiments:
+For each plan step, the controller attempts a verified, confidence-gated visual-anchor match. If evidence becomes insufficient, it can gather more information through active perception or request VLM grounding. The monitor evaluates command delivery, visual reaction and semantic postconditions; accepted actions can update the anchor cache, while repeated failures trigger replanning. The diagrams describe the intended architecture; known edge cases are documented under [limitations](#limitations).
+
+The design follows four architectural patterns described by Gidey et al.: Hybrid Affordance Integration, Visual Hierarchy Synthesis, Semantic Scene Graph, and Adaptive Visual Anchoring. The [research prototype documentation](docs/research-prototype.md) covers their implementation in more detail.
+
+## Technical implementation
+
+- **Hybrid perception:** parallel sensor adapters with uncertainty-aware fusion of structural, visual and OCR evidence.
+- **Visual anchor memory:** FFT-based normalized template matching, confidence thresholds, contextual templates and cache repair.
+- **Planning:** structured model outputs, local plan validation, reusable semantic plan templates, and exception-driven replanning.
+- **Execution:** a coordinator with monitored action attempts, active perception and recovery; separate reflex, structural and supervisor scheduling boundaries.
+- **Evaluation:** deterministic browser drift scenarios, coordinate RPA and screenshot-to-action VLA baselines, trace export, wall-clock metrics and reproducible evaluation commands.
+- **Environment adapters:** Playwright for web experiments and Windows UI Automation / screenshot-based perception for the optional Microsoft Access case study.
+
+## Quick start
+
+Requirements: Python 3.11+, Chromium and an OpenAI API key for real planning and VLM recovery. The following commands assume a Windows PowerShell shell and a checkout of this repository.
 
 ```powershell
 python -m venv .venv
@@ -68,180 +72,54 @@ python -m pip install -e ".[browser,perception,test]"
 python -m playwright install chromium
 ```
 
-For the Microsoft Access case study, include the Access extra:
-
-```powershell
-python -m pip install -e ".[browser,access,perception,test]"
-```
-
-Create `.env` in the repository root, or set the variable in the shell:
+Create a local `.env` file containing your own key (ignored by Git):
 
 ```env
 OPENAI_API_KEY=your_api_key_here
 ```
 
-The `.env` file is ignored by Git.
-
-## Run the general agent
-
-The installed command launches the application-independent pipeline:
+Run the general agent on the included synthetic invoice application:
 
 ```powershell
 resilient-cua --episodes 2 --threshold 0.90
 ```
 
-In a source checkout, the controlled invoice application is the default page
-and a sample invoice instruction is used. The planner receives only the natural
-language goal and perceived Semantic Scene Graph; it does not use
-`InvoicePlanner` or a hidden invoice workflow.
-
-Supply another instruction or web application with `--instruction` and
-`--page`:
+For a short four-record experiment with a layout and appearance change at record 3:
 
 ```powershell
-resilient-cua `
-  --page "C:\path\to\application.html" `
-  --instruction "Enter the supplied record and save it." `
-  --threshold 0.90
+python demos/run_batch_invoices.py `
+  --input demos/sample_invoices.csv `
+  --drift relocation,style --drift-start-invoice 3 `
+  --popup-invoice 0 --delete-invoice 0 `
+  --seed 301 --threshold 0.90
 ```
 
-The controlled page supports deterministic drift:
+Both agent commands can make billable API requests. Run only on the supplied test application or other interfaces you are authorized to automate.
+
+### Tests and reproducibility
 
 ```powershell
-resilient-cua `
-  --drift relocation,style,popup `
-  --intensity 2 `
-  --episodes 2
+python -m pytest tests -q
+python tools/run_evaluation.py
 ```
 
-Use `--headless` for unattended browser execution. The previous command
-`python demos/run_general_agent.py` remains available as a compatibility
-wrapper.
+The second command is a dry run: it prints the frozen experiment matrix without executing agents or making API requests. Real API-backed experiments require explicit cost authorization in the evaluation launcher. See the [run guide](docs/run-guide.md) for all commands, including the 20-invoice benchmark, baseline runners and optional Access setup.
 
-## Controlled batch evaluation
+## Project structure
 
-The main browser experiment processes different invoice records while retaining
-one verified plan template and visual-anchor cache. This produces cold learning,
-warm reflex execution, recovery after delayed drift, and post-repair reuse.
+| Path | Purpose |
+| --- | --- |
+| [`resilient_cua/`](resilient_cua/) | Core agent, perception, planning, grounding, monitoring and environment adapters |
+| [`demos/`](demos/) | Synthetic invoice application and executable experiments |
+| [`tests/`](tests/) | Unit and browser integration tests |
+| [`tools/`](tools/) | Evaluation runner and analysis scripts |
+| [`docs/`](docs/) | Architecture, run instructions and case-study documentation |
+| [`results/evaluation/`](results/evaluation/) | Recorded aggregate results and evaluation report |
 
-```powershell
-.\.venv\Scripts\python.exe demos\run_batch_invoices.py `
-  --input demos\evaluation_batch_20.csv `
-  --drift relocation,style `
-  --drift-start-invoice 11 `
-  --popup-invoice 0 `
-  --delete-invoice 0 `
-  --seed 301 `
-  --threshold 0.90
-```
+## Limitations
 
-The safety scenario replaces the old Submit position with a destructive Delete
-control. The benchmark disables the generic semantic guard so the architecture,
-not the fixture, must inhibit the stale action:
-
-```powershell
-.\.venv\Scripts\python.exe demos\run_batch_invoices.py `
-  --input demos\safety_two_episode_invoices.csv `
-  --drift none `
-  --popup-invoice 0 `
-  --delete-invoice 2 `
-  --seed 7 `
-  --threshold 0.90
-```
-
-Baselines:
-
-```powershell
-.\.venv\Scripts\python.exe demos\run_rpa_invoice_baseline.py --help
-.\.venv\Scripts\python.exe demos\run_vla_invoice_baseline.py --help
-```
-
-The frozen evaluation matrix has one reproducible launcher. Its safe default
-only prints all commands:
-
-```powershell
-.\.venv\Scripts\python.exe tools\run_evaluation.py
-```
-
-Execute deterministic RPA trials with `--systems rpa --execute`. API-backed
-hybrid and VLA runs additionally require `--allow-api`; existing result files
-are skipped unless `--overwrite` is supplied. `--analyze` regenerates the
-aggregate CSV and JSON after a complete run.
-
-The experiment definition and measured results are documented in:
-
-- [evaluation protocol](docs/evaluation-protocol.md);
-- [evaluation report](results/evaluation/evaluation_report.md);
-- [aggregate metrics](results/evaluation/final_metrics.csv).
-
-`tools/analyze_final_evaluation.py` can also regenerate aggregate metrics from
-an explicitly selected reproduction directory. It analyses completed runs; it
-does not execute the agents.
-
-## Microsoft Access Northwind case study
-
-The Access experiment treats the application as an initially unknown desktop
-interface. It can run with UIA plus visual perception or in visual-only mode.
-The database is not distributed with this public release. Supply your own
-compatible Northwind MDB via `--database`; it is copied and converted to a disposable
-working database before execution.
-
-```powershell
-.\.venv\Scripts\python.exe demos\run_general_access_agent.py `
-  --database "C:\path\to\Northwind.MDB" `
-  --visual-only `
-  --episodes 4 `
-  --drift relocation,label,column-reorder `
-  --drift-from-episode 3 `
-  --customer ALFKI --employee 7 --shipper 3 `
-  --product 42 --quantity 27 --unit-price 37
-```
-
-The four episodes demonstrate cold-cache grounding, stable fast-path reuse,
-drift recovery and repaired-cache reuse. Durable database verification is
-private benchmark infrastructure and is not exposed to the planner.
-
-See [Access Northwind documentation](docs/access-northwind.md) for setup,
-perception modes and current limitations.
-
-## Tests
-
-Run the core suite:
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests -q
-```
-
-Tests use deterministic model doubles and do not consume OpenAI API credits.
-Real API-backed demos are not part of the unit-test suite.
-
-## Repository layout
-
-```text
-resilient_cua/             core architecture and environment adapters
-demos/                     controlled applications and executable experiments
-tests/                     core unit and browser integration tests
-docs/                      detailed implementation and setup documentation
-results/evaluation/        committed aggregate evaluation results
-tools/                     evaluation analysis utilities
-```
-
-Important implementation modules include:
-
-- `affordance_integration.py`: sensor adapters and multimodal fusion;
-- `hierarchy.py` and `scene_graph.py`: structural world model;
-- `general_planner.py`: whole-plan generation and deterministic validation;
-- `agent.py`: visual-anchor reflex and supervisor routing;
-- `execution.py`: monitored plan execution and recovery coordination;
-- `loop_runtime.py`: reflex, structural and supervisor loop scheduling.
-
-Further architectural and implementation detail is available in the
-[research prototype documentation](docs/research-prototype.md).
-
-## Scope
-
-This is a controlled research prototype, not a production automation system.
-The browser application isolates UI-drift behavior, while Microsoft Access
-provides a realistic legacy desktop case study. Screenshots and compact scene
-graphs may be sent to the configured OpenAI API during planning or recovery;
-do not run the agent on sensitive interfaces without an appropriate data policy.
+- This is a research prototype for controlled tasks, not production-ready or a general safety guarantee. Experiments use small samples and a single host; cold learning and recovery can be considerably slower than a direct VLA.
+- Invoice completion was assessed with the original benchmark predicates and monitored evidence. Full field-by-field verification against submitted invoice data was not independent of those checks. Focused visual evidence and previously verified postconditions can produce false positives in edge cases.
+- The 2.54x figure is based on a projected VLA total, not a direct measured batch baseline. Original aggregate results are retained; the portfolio release does not claim that later changes were evaluated under the full matrix.
+- The optional [Microsoft Access case study](docs/access-northwind.md) requires Windows, Microsoft Access and a separately provided compatible Northwind database. The originally supplied database and optional third-party isolated-session integration are not distributed in this release.
+- Screenshots and compact scene graphs may be sent to the configured model API during planning or recovery. Do not run this prototype on confidential or sensitive interfaces without an appropriate data policy.
