@@ -228,3 +228,12 @@ logs/
 # The compact CSV report and Markdown documentation remain trackable.
 /results/**/*.json
 /results/**/*.png
+
+# User-supplied Access databases and machine-specific lock files.
+*.[mM][dD][bB]
+*.[aA][cC][cC][dD][bB]
+*.[lL][dD][bB]
+*.[lL][aA][cC][cC][dD][bB]
+.env.*
+!.env.example
+.vscode/

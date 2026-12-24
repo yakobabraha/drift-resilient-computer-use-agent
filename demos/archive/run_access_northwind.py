@@ -37,14 +37,6 @@ class ConsoleObserver:
 def _default_database(root: Path) -> Path | None:
     candidates = (
         root / "demos" / "northwind" / "sample_northwind.accdb",
-        root.parent
-        / "private-upstream"
-        / "ufo"
-        / "agents"
-        / "planning"
-        / "access"
-        / "sample_data"
-        / "sample_northwind.accdb",
     )
     return next((item for item in candidates if item.is_file()), None)
 

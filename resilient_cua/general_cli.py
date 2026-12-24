@@ -84,12 +84,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--pip-mode",
-        choices=("local", "coordinator"),
-        help="Use a Windows desktop/PiP session instead of Playwright.",
-    )
-    parser.add_argument("--target", default="desktop")
-    parser.add_argument(
         "--model", default=os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6")
     )
     parser.add_argument(
@@ -159,14 +153,6 @@ def page_with_drift(page: str | Path, drift: str, intensity: int) -> str:
 
 def _environment(args: argparse.Namespace, root: Path):
     """Construct the environment selected by the validated CLI arguments."""
-    if args.pip_mode:
-        from .pip_session import PipDesktopEnvironment
-
-        return (
-            PipDesktopEnvironment(args.pip_mode, target=args.target),
-            f"PiP desktop ({args.pip_mode})",
-        )
-
     try:
         from .playwright_environment import PlaywrightEnvironment
     except ImportError as exc:

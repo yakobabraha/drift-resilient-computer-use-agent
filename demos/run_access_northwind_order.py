@@ -1,4 +1,4 @@
-"""Create a real order in a disposable copy of ``demos/Northwind.MDB``."""
+"""Create a real order in a disposable copy of a user-supplied Northwind database."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ class ConsoleObserver:
 def _parser() -> argparse.ArgumentParser:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Create one verified Northwind order.")
-    parser.add_argument("--database", type=Path, default=root / "demos" / "Northwind.MDB")
+    parser.add_argument("--database", type=Path, required=True, help="Path to your own compatible Northwind database")
     parser.add_argument("--working-copy", type=Path)
     parser.add_argument("--customer-id", default="ALFKI")
     parser.add_argument("--employee-id", default="1")

@@ -1,8 +1,9 @@
 # Microsoft Access Northwind experiment
 
 This experiment connects the resilient CUA architecture to the real Microsoft
-Access desktop application and the classic `demos/Northwind.MDB` supplied for
-the thesis. The original database is never edited in place.
+Access desktop application and a user-supplied compatible Northwind database.
+The original thesis database is not distributed with this release. The source
+database is never edited in place.
 
 ## What is implemented
 
@@ -67,7 +68,7 @@ compares it with benchmark-owned expectations.
 Requirements:
 
 - Windows with Microsoft Access installed;
-- `demos/Northwind.MDB`; and
+- a compatible Northwind MDB database supplied via `--database`; and
 - the optional desktop and local perception dependencies.
 
 Install them into the repository virtual environment:
@@ -87,6 +88,7 @@ or `NorthwindOrderPlanner` in the agent path:
 
 ```powershell
 .venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --database "C:\path\to\Northwind.MDB" `
   --customer ALFKI --employee 7 --shipper 3 `
   --product 42 --quantity 27 --unit-price 37
 ```
@@ -102,6 +104,7 @@ The same controlled form can be perturbed without changing the agent:
 
 ```powershell
 .venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --database "C:\path\to\Northwind.MDB" `
   --visual-only `
   --episodes 4 `
   --drift relocation,label,column-reorder `
@@ -145,6 +148,7 @@ baseline, install the client extra and provide its endpoint:
 ```powershell
 .venv\Scripts\python.exe -m pip install -e ".[omniparser]"
 .venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --database "C:\path\to\Northwind.MDB" `
   --ui-detector omniparser `
   --omniparser-endpoint "http://127.0.0.1:7861" `
   --drift relocation,label,column-reorder
@@ -172,6 +176,7 @@ state node for a reproducible non-LLM planning baseline:
 ```powershell
 .venv\Scripts\python.exe -m pip install -e ".[access,test]"
 .venv\Scripts\python.exe demos\run_access_northwind_order.py `
+  --database "C:\path\to\Northwind.MDB" `
   --customer-id ALFKI `
   --employee-id 1 `
   --shipper-id 1 `
@@ -197,6 +202,7 @@ disposable output path:
 
 ```powershell
 .venv\Scripts\python.exe demos\run_access_northwind_order.py `
+  --database "C:\path\to\Northwind.MDB" `
   --working-copy "C:\temp\northwind-agent-run.accdb"
 ```
 
@@ -213,5 +219,4 @@ and `Order Details` tables. It validates desktop perception, hierarchy and
 scene-graph grounding, whole-plan execution, resume-aware replanning, action
 monitoring, database postconditions, and anchor learning in a real application.
 The older one-field customer-city workflow remains available as a smaller
-diagnostic baseline. Batch orders, systematic drift-matrix evaluation, and PiP
-isolation remain later experiments.
+diagnostic baseline. Batch orders and systematic drift-matrix evaluation remain later experiments.

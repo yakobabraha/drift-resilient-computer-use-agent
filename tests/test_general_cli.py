@@ -17,7 +17,7 @@ def test_cli_defaults_to_the_general_pipeline_example() -> None:
 
     assert args.instruction == DEFAULT_INSTRUCTION
     assert args.episodes == 1
-    assert args.pip_mode is None
+    assert args.page is None
     assert args.threshold == 0.72
     assert args.max_steps == 30
 
@@ -42,5 +42,6 @@ def test_cli_help_does_not_require_optional_browser_dependencies(capsys) -> None
     assert raised.value.code == 0
     output = capsys.readouterr().out
     assert "general hierarchical hybrid CUA" in output
-    assert "--pip-mode" in output
+    assert "--page" in output
+    assert "--pip-mode" not in output
     assert "--drift" in output

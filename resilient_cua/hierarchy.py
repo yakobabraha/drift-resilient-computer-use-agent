@@ -129,7 +129,7 @@ class VisualHierarchySynthesizer:
     Explicit parent hints supplied by an instrumented environment take
     precedence.  If they are absent, the synthesizer applies the paper's
     containment grouping rule and chooses the smallest enclosing structural
-    node.  This keeps the component usable for visual-only/PiP observations.
+    node.  This keeps the component usable for visual-only observations.
     """
 
     ROOT_ID = "ui-root"

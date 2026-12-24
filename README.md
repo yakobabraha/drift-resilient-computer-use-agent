@@ -17,6 +17,10 @@ The implementation follows the four patterns described by Gidey et al.:
    path and invokes the VLM supervisor only when confidence drops or monitored
    execution fails.
 
+This public portfolio release of the bachelor thesis implementation excludes
+the optional third-party isolated-session integration and the supplied desktop
+benchmark database. The core agent, browser benchmark and evaluation remain.
+
 ## Architecture
 
 ```text
@@ -50,8 +54,7 @@ failure triggers exceptional replanning of the remaining workflow.
 - Python 3.11 or newer;
 - an OpenAI API key for planning and visual recovery;
 - Chromium for the browser experiments;
-- Windows and Microsoft Access for the Northwind case study;
-- Windows Pro or Enterprise for a genuinely isolated PiP child session.
+- Windows, Microsoft Access, and your own compatible Northwind database for the optional desktop case study.
 
 ## Installation
 
@@ -179,11 +182,13 @@ does not execute the agents.
 
 The Access experiment treats the application as an initially unknown desktop
 interface. It can run with UIA plus visual perception or in visual-only mode.
-The source MDB is copied and converted to a disposable working database before
-the task is executed.
+The database is not distributed with this public release. Supply your own
+compatible Northwind MDB via `--database`; it is copied and converted to a disposable
+working database before execution.
 
 ```powershell
 .\.venv\Scripts\python.exe demos\run_general_access_agent.py `
+  --database "C:\path\to\Northwind.MDB" `
   --visual-only `
   --episodes 4 `
   --drift relocation,label,column-reorder `
@@ -199,29 +204,12 @@ private benchmark infrastructure and is not exposed to the planner.
 See [Access Northwind documentation](docs/access-northwind.md) for setup,
 perception modes and current limitations.
 
-## PiP isolated session
-
-`resilient_cua.pip_session.PipDesktopEnvironment` adapts the agent to the
-vendored Windows PiP child-session implementation. Local mode uses the same RPC
-contract in the current user session but is not isolated:
-
-```powershell
-python -m pip install -e ".[pip-session]"
-.\.venv\Scripts\python.exe demos\pip_session_smoke.py --mode local
-```
-
-The general command can address that environment with `--pip-mode local`.
-Real isolation requires Windows Pro or Enterprise, elevation, the .NET host,
-and configured Windows credentials. See
-[PiP integration status](docs/pip-session-integration.md).
-
 ## Tests
 
-The core and vendored PiP suites are intentionally run separately:
+Run the core suite:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests -q
-.\.venv\Scripts\python.exe -m pytest third_party\pip_child_session\tests -q
 ```
 
 Tests use deterministic model doubles and do not consume OpenAI API credits.
@@ -231,7 +219,6 @@ Real API-backed demos are not part of the unit-test suite.
 
 ```text
 resilient_cua/             core architecture and environment adapters
-third_party/               isolated vendored dependencies (not thesis code)
 demos/                     controlled applications and executable experiments
 tests/                     core unit and browser integration tests
 docs/                      detailed implementation and setup documentation

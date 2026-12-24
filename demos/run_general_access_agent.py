@@ -200,7 +200,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--product", default=DEFAULT_EXPECTED["ProductID"])
     parser.add_argument("--quantity", default=DEFAULT_EXPECTED["Quantity"])
     parser.add_argument("--unit-price", default=DEFAULT_EXPECTED["UnitPrice"])
-    parser.add_argument("--database", type=Path, default=root / "demos" / "Northwind.MDB")
+    parser.add_argument("--database", type=Path, required=True, help="Path to your own compatible Northwind database")
     parser.add_argument("--working-copy", type=Path)
     parser.add_argument("--model", default=os.getenv("RESILIENT_CUA_VLM_MODEL", "gpt-5.6"))
     parser.add_argument("--planner-model", default=os.getenv("RESILIENT_CUA_PLANNER_MODEL"))
